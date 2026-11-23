@@ -297,6 +297,7 @@ class Hawc2Output(object):
         unit=None,
         desc=None,
         label=None,
+        operator="and",
     ):
 
         if htc is not None or name is not None or unit is not None or desc is not None or label is not None:
