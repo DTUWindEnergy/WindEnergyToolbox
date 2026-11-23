@@ -710,7 +710,7 @@ class DTU_IEC61400_1_Ref_DLB(DLB):
               Time: 600},
         ]
         
-        Vref = {1: 50, 2: 42.5, 3: 37.5}[int(iec_wt_class[0])]
+        Vref = {"1": 50, "2": 42.5, "3": 37.5, "I": 50, "II": 42.5, "III": 37.5}[str(iec_wt_class).strip().upper().rstrip("ABC")]
         tiref = {'a': 0.16, 'b': 0.14, 'c': 0.12}[iec_wt_class[1].lower()]
         V1 = 0.8*Vref
         Ve50 = 1.4*Vref

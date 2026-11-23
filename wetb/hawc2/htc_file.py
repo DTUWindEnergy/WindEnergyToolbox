@@ -153,7 +153,7 @@ class HTCFile(HTCContents, HTCDefaults, HTCExtensions):
                 self._add_contents(line)
 
     def readfilelines(self, filename):
-        with self.open(self.unix_path(os.path.abspath(filename.replace('\\', '/'))), encoding='cp1252') as fid:
+        with self.open(self.unix_path(os.path.abspath(str(filename).replace('\\', '/'))), encoding='cp1252') as fid:
             txt = fid.read()
         if txt[:10].encode().startswith(b'\xc3\xaf\xc2\xbb\xc2\xbf'):
             txt = txt[3:]
@@ -235,7 +235,7 @@ class HTCFile(HTCContents, HTCDefaults, HTCExtensions):
         new_htc.filename = self.filename[:-4] + "_copy.htc"
         return new_htc
 
-    def set_name(self, name, subfolder=''):
+    def set_name(self, name, subfolder='',update_file = False):
         """Sets the base filename of the simulation files.
 
         Args:
@@ -252,9 +252,14 @@ class HTCFile(HTCContents, HTCDefaults, HTCExtensions):
 
         def fmt_folder(folder, subfolder): return "./" + \
             os.path.relpath(os.path.join(folder, subfolder)).replace("\\", "/")
+        # breakpoint()
+        # rename file in folder too
+        old_path = self.filename
+
 
         self.filename = os.path.abspath(os.path.join(self.modelpath, fmt_folder(
             'htc', subfolder), "%s.htc" % name)).replace("\\", "/")
+        
         if 'simulation' in self:
             if 'logfile' in self.simulation:
                 self.simulation.logfile = os.path.join(fmt_folder('log', subfolder), "%s.log" % name).replace("\\", "/")
@@ -268,6 +273,11 @@ class HTCFile(HTCContents, HTCDefaults, HTCExtensions):
             self.test_structure.logfile = os.path.join(fmt_folder('log', subfolder), "%s.log" % name).replace("\\", "/")
         if 'output' in self:
             self.output.filename = os.path.join(fmt_folder('res', subfolder), "%s" % name).replace("\\", "/")
+
+        if update_file:
+            new_path = os.path.join(os.path.dirname(self.filename), "%s.htc" % name).replace("\\", "/")
+            os.rename(old_path, new_path)
+
 
     def set_time(self, start=None, stop=None, step=None):
         self.contents  # load if not loaded
