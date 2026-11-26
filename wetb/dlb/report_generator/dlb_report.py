@@ -22,7 +22,6 @@ from wetb.dlb.report_generator.sections.equivalent import EquivalentLoadsSection
 from wetb.dlb.report_generator.sections.extreme import ExtremeLoadsSection
 from wetb.dlb.report_generator.sections.statistics import StatisticsSection
 from wetb.dlb.report_generator.dlb_utils import normalize_dlc_filter
-from wetb.dlb.report_generator.dlb_utils import get_component_ids
 
 DEFAULT_DATASET_FILENAMES = {
     'statistics': 'statistics.nc', 'extreme': 'extreme_loads.nc',
@@ -483,8 +482,8 @@ class DLBReport:
                     )
 
             for component_name, component in self.components.items():
-                reference_ids = get_component_ids(component.match, reference)
-                comparison_ids = get_component_ids(component.match, comparison)
+                reference_ids = component.get_sensor_ids(reference, dataset_key)
+                comparison_ids = component.get_sensor_ids(comparison, dataset_key)
                 if reference_ids != comparison_ids:
                     raise ValueError(
                         f"Component '{component_name}' selects different sensors "

@@ -20,10 +20,8 @@ class Component:
     fatigue_m : number or iterable of numbers
         Wohler exponent used by equivalent-load and fatigue outputs.
     match : str or dict
-        Sensor-seach tag. A string is matched against both sensor names
-        and descriptions. A dictionary may provide ``"name"`` and/or
-        ``"description"`` independently; each value may be a string or an
-        iterable of strings.
+        SensorSearch arguments. A string is shorthand for ``{"name": match}``.
+        Dictionary keys are name, unit, desc, htc, label, and id.
     label : str, optional
         Display name for tables and report headings. Defaults to ``name``.
 
@@ -38,16 +36,15 @@ class Component:
     fatigue_m : number or iterable of numbers
         Configured Wohler exponent or exponents.
     match : dict
-        Canonical name/description matcher.
+        SensorSearch keyword arguments.
     sensor_ids : dict[str, list[int]]
         Sensor indexes resolved per dataset. This is populated by
         :meth:`resolve_sensor_ids` when the report is generated.
 
     Notes
     -----
-    Matching is case-insensitive, ignores spaces, and uses substring matching.
-    A sensor selected by either a supplied name or description criterion is
-    included.
+    Text matching ignores case and spaces and uses substring matching. Different
+    fields use AND; multiple terms within one field use OR.
     """
 
     def __init__(self, name, sections, fatigue_m, match, label=None):
@@ -97,7 +94,7 @@ class Component:
         Parameters
         ----------
         match : str or dict
-            Sensor-name and/or description matching criteria.
+            SensorSearch keyword arguments, or a sensor-name string.
 
         Returns
         -------
@@ -105,10 +102,27 @@ class Component:
             Mapping containing supported match criteria.
         """
         if isinstance(match, str):
-            return {"name": match, "description": match}
+            return {"name": match}
         elif isinstance(match, dict):
-            return {key: match[key] for key in ("name", "description") if key in match}
+            supported = {"name", "unit", "desc", "htc", "label", "id"}
+            if not match or set(match) - supported:
+                raise ValueError(f"Component match must use SensorSearch fields: {sorted(supported)}")
+            return dict(match)
         raise ValueError("Component match must be either a string or a dict.")
+
+    def get_sensor_ids(self, dataset, dataset_key):
+        """Select raw sensors by match and generated load rows by component name."""
+        if dataset_key in {'extreme', 'dlb_extreme', 'directional_extreme',
+                           'directional_equivalent', 'dlb_directional_extreme',
+                           'dlb_directional_equivalent'}:
+            if 'sensor_name' not in dataset.coords:
+                return []
+            names = {self.name.casefold()}
+            if 'directional' in dataset_key:
+                names = {f'{self.name} force'.casefold(), f'{self.name} moment'.casefold()}
+            return [i for i, name in enumerate(dataset['sensor_name'].values)
+                    if str(name).casefold() in names]
+        return get_component_ids(self.match, dataset)
 
     def resolve_sensor_ids(self, datasets, dataset_keys):
         """Resolve and store component sensor indexes for each available dataset.
@@ -127,6 +141,6 @@ class Component:
                 continue
 
             dataset = datasets[dataset_key]
-            self.sensor_ids[dataset_key] = get_component_ids(self.match, dataset)
+            self.sensor_ids[dataset_key] = self.get_sensor_ids(dataset, dataset_key)
 
 

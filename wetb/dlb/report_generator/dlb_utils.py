@@ -1,9 +1,11 @@
 import re
-from collections.abc import Iterable
+import warnings
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from wetb.hawc2.sensor_search import SensorSearch
+from wetb.gtsdf.gtsdf import load
 
 
 def write_text_file(output_path, text, encoding="utf-8"):
@@ -61,50 +63,29 @@ def latex_filename(value):
 
 
 def get_component_ids(component_match, nc_file):
-    """Resolve the sensor IDs selected by one component in one dataset.
+    """Select report sensors using the same filters as SensorSearch.
 
-    Name and description criteria are matched independently: a sensor selected
-    by either criterion is included. Matching ignores case and spaces and uses
-    substring matching. Description matches are returned before name matches,
-    preserving the previous function's selection order.
+    A missing or non-sensor-indexed metadata coordinate cannot satisfy a
+    requested filter, so that dataset has no matches.
     """
-    if "match" in component_match or "tags" in component_match:
-        match = component_match.get("match") or component_match.get("tags", {})
-    else:
-        match = component_match
-
-    def normalized_terms(value):
-        """Return normalized text values, or ``None`` for an omitted criterion."""
-        if value is None:
-            return None
-        if isinstance(value, Iterable) and not isinstance(value, (str, bytes)):
-            values = value
-        else:
-            values = [value]
-        return {
-            str(item).strip().lower().replace(" ", "")
-            for item in values
-        }
-
-    selected_ids = []
-    # check match tag exists in either or both desc and name
-
-    description_terms = normalized_terms(match.get("description"))
-    if description_terms is not None and "sensor_description" in nc_file.coords:
-        for index, description in enumerate(nc_file["sensor_description"].values):
-            normalized_description = str(description).strip().lower().replace(" ", "")
-            if any(term in normalized_description for term in description_terms):
-                selected_ids.append(index)
-
-
-    name_terms = normalized_terms(match.get("name"))
-    if name_terms is not None:
-        for index, name in enumerate(nc_file["sensor_name"].values):
-            normalized_name = str(name).strip().lower().replace(" ", "")
-            if any(term in normalized_name for term in name_terms):
-                selected_ids.append(index)
-
-    return list(dict.fromkeys(selected_ids))
+    if 'sensor_name' not in nc_file.coords:
+        return []
+    fields = {'name': 'sensor_name', 'unit': 'sensor_unit',
+              'desc': 'sensor_description', 'htc': 'htc_input'}
+    metadata = {}
+    for field, coordinate in fields.items():
+        coord = nc_file.coords.get(coordinate)
+        if coord is not None and coord.dims == ('sensor_name',):
+            metadata['names' if field == 'name' else 'units' if field == 'unit' else field] = coord.values
+    for field in component_match:
+        required = 'htc' if field == 'label' else field
+        if required != 'id' and required not in fields:
+            raise ValueError(f'Unknown SensorSearch field: {field}')
+        if required != 'id' and fields[required] not in nc_file.coords:
+            return []
+        if required != 'id' and nc_file.coords[fields[required]].dims != ('sensor_name',):
+            return []
+    return SensorSearch(**metadata).get_sensor_id(**component_match).tolist()
 
 
 def latex_path(path, relative_to=None):
@@ -230,5 +211,58 @@ def _get_plt():
     """Import Matplotlib only for helpers that create or finalize figures."""
     import matplotlib.pyplot as plt
     return plt
+
+
+
+
+def resolve_component_sensors(results_dir, components):
+    """Resolve component sensor indices from the first result file.
+
+    All result files must contain the same sensors in the same order.
+
+    Parameters
+    ----------
+    results_dir : Path
+        Directory containing simulation result files.
+    components : iterable of Component
+        Components and their sensor matching rules.
+
+    Returns
+    -------
+    tuple of lists
+        Six-channel component tuples for extreme loads, followed by force
+        and moment sensor pairs for directional loads.
+    """
+    result_files = sorted(results_dir.rglob('*.hdf5'))
+    if not result_files:
+        raise FileNotFoundError(f'No *.hdf5 files found in {results_dir}')
+    _, _, info = load(str(result_files[0]))
+    search = SensorSearch(names=info['attribute_names'], units=info['attribute_units'],
+                          desc=info['attribute_descriptions'], htc=info.get('htc_input'))
+    sensors_info, directional_sensors_info = [], []
+    for component in components:
+        matched_ids = set(search.get_sensor_id(**component.match))
+        indices = {}
+        for channel in ('Fx', 'Fy', 'Fz', 'Mx', 'My', 'Mz'):
+            candidates = search(name=channel)
+            candidates = candidates[
+                candidates['id'].isin(matched_ids)
+                & candidates['name'].str.match(rf'^\s*{channel}(?:\s|$)', case=False)
+            ]
+            if len(candidates) == 1:
+                indices[channel] = int(candidates['id'].iloc[0])
+            else:
+                warnings.warn(
+                    f"{component.name}: {channel} has {len(candidates)} matches "
+                    f"(sensor IDs: {candidates['id'].tolist()}); dependent sensor inputs are omitted.",
+                    stacklevel=2,
+                )
+        load_components = ('Fx', 'Fy', 'Fz', 'Mx', 'My', 'Mz')
+        if all(channel in indices for channel in load_components):
+            sensors_info.append((component.name, *(indices[channel] for channel in load_components)))
+        for label, x, y in (('force', 'Fx', 'Fy'), ('moment', 'Mx', 'My')):
+            if x in indices and y in indices:
+                directional_sensors_info.append((f'{component.name} {label}', indices[x], indices[y]))
+    return sensors_info, directional_sensors_info
 
 
