@@ -4,6 +4,15 @@ import re
 import xarray as xr
 from wetb.fatigue_tools.fatigue import eq_loads_from_Markov
 
+DEFAULT_SAFETY_FACTORS = {
+    'DLC12': 1.35, 'DLC13': 1.35, 'DLC14': 1.35, 'DLC15': 1.35,
+    'DLC21': 1.35, 'DLC22b': 1.1, 'DLC22p': 1.1, 'DLC22y': 1.1,
+    'DLC23': 1.1, 'DLC24': 1.35, 'DLC31': 1.35, 'DLC32': 1.35,
+    'DLC33': 1.35, 'DLC41': 1.35, 'DLC42': 1.35, 'DLC51': 1.35,
+    'DLC61': 1.35, 'DLC62': 1.1, 'DLC63': 1.35, 'DLC64': 1.35,
+    'DLC71': 1.1, 'DLC81': 1.35,
+}
+
 
 def add_psf_coordinate(dataarray, safety_factor_list):
     """Add the applied partial safety factors as a ``psf(dlc)`` coordinate.
@@ -401,28 +410,7 @@ def get_DLB_extreme_loads(extreme_loads, regex_list=None, metric_list=None, safe
                        'DLC81': mean_upperhalf}
     
     if safety_factor_list is None:
-        safety_factor_list = {'DLC12': 1.35,
-                              'DLC13': 1.35,
-                              'DLC14': 1.35,
-                              'DLC15': 1.35,
-                              'DLC21': 1.35,
-                              'DLC22b': 1.1,
-                              'DLC22p': 1.1,
-                              'DLC22y': 1.1,
-                              'DLC23': 1.1,
-                              'DLC24': 1.35,
-                              'DLC31': 1.35,
-                              'DLC32': 1.35,
-                              'DLC33': 1.35,
-                              'DLC41': 1.35,
-                              'DLC42': 1.35,
-                              'DLC51': 1.35,
-                              'DLC61': 1.35,
-                              'DLC62': 1.1,
-                              'DLC63': 1.35,
-                              'DLC64': 1.35,
-                              'DLC71': 1.1,
-                              'DLC81': 1.35}
+        safety_factor_list = DEFAULT_SAFETY_FACTORS
             
     loads_by_group = get_loads_by_group(extreme_loads, regex_list, metric_list,
                                         safety_factor_list, contemporaneous_method=contemporaneous_method)
@@ -591,28 +579,7 @@ def get_DLB_directional_extreme_loads(directional_extreme_loads, regex_list=None
                        'DLC81': mean_upperhalf}
     
     if safety_factor_list is None:
-        safety_factor_list = {'DLC12': 1.35,
-                              'DLC13': 1.35,
-                              'DLC14': 1.35,
-                              'DLC15': 1.35,
-                              'DLC21': 1.35,
-                              'DLC22b': 1.1,
-                              'DLC22p': 1.1,
-                              'DLC22y': 1.1,
-                              'DLC23': 1.1,
-                              'DLC24': 1.35,
-                              'DLC31': 1.35,
-                              'DLC32': 1.35,
-                              'DLC33': 1.35,
-                              'DLC41': 1.35,
-                              'DLC42': 1.35,
-                              'DLC51': 1.35,
-                              'DLC61': 1.35,
-                              'DLC62': 1.1,
-                              'DLC63': 1.35,
-                              'DLC64': 1.35,
-                              'DLC71': 1.1,
-                              'DLC81': 1.35}
+        safety_factor_list = DEFAULT_SAFETY_FACTORS
     
     group_values = get_values_by_group(directional_extreme_loads, regex_list, metric_list, safety_factor_list)
     
@@ -648,13 +615,7 @@ def get_DLB_directional_extreme_loads_by_dlc(
                 'DLC62': mean_upperhalf, 'DLC63': mean_upperhalf, 'DLC64': np.mean,
                 'DLC71': mean_upperhalf, 'DLC81': mean_upperhalf}
         if safety_factor_list is None:
-            safety_factor_list = {
-                'DLC12': 1.35, 'DLC13': 1.35, 'DLC14': 1.35, 'DLC15': 1.35,
-                'DLC21': 1.35, 'DLC22b': 1.1, 'DLC22p': 1.1, 'DLC22y': 1.1,
-                'DLC23': 1.1, 'DLC24': 1.35, 'DLC31': 1.35, 'DLC32': 1.35,
-                'DLC33': 1.35, 'DLC41': 1.35, 'DLC42': 1.35, 'DLC51': 1.35,
-                'DLC61': 1.35, 'DLC62': 1.1, 'DLC63': 1.35, 'DLC64': 1.35,
-                'DLC71': 1.1, 'DLC81': 1.35}
+            safety_factor_list = DEFAULT_SAFETY_FACTORS
 
     group_values = get_values_by_group(
         directional_extreme_loads, regex_list, metric_list, safety_factor_list)
@@ -970,3 +931,23 @@ def get_weight_list(dataarray,
     file_list = dataarray.where(dataarray.dlc.isin(sim_time.dlc.data), drop=True).filename # Only FLS DLCs
     weight_list = weight_list.sel({c: file_list[c] for c in weight_list.coords})    
     return weight_list
+
+
+def calculate_dlb_results(results, n_years, Vin, Vout, Vr, Vref, Vstep):
+    """Calculate DLB results only when their input post-processors exist."""
+    calculated = {}
+    equivalent = results['equivalent']
+    weights = get_weight_list(equivalent, n_years, Vin, Vout, Vr, Vref, Vstep)
+    calculated['dlb_equivalent'] = get_DLB_eq_loads(equivalent, weights)
+    calculated['damage'] = get_DLB_damage_by_dlc_wsp(equivalent, weights)
+    if 'directional_equivalent' in results:
+        calculated['dlb_directional_equivalent'] = get_DLB_eq_loads(results['directional_equivalent'], weights)
+    if 'extreme' in results:
+        extremes = get_DLB_extreme_loads(results['extreme'], safety_factor_list=DEFAULT_SAFETY_FACTORS)
+        calculated['dlb_extreme'] = add_psf_coordinate(extremes, DEFAULT_SAFETY_FACTORS)
+    if 'directional_extreme' in results:
+        calculated['dlb_directional_extreme'] = get_DLB_directional_extreme_loads_by_dlc(
+            results['directional_extreme'], safety_factor_list=DEFAULT_SAFETY_FACTORS)
+    return calculated
+
+
