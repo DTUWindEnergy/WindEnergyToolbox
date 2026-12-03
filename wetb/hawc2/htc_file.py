@@ -252,13 +252,12 @@ class HTCFile(HTCContents, HTCDefaults, HTCExtensions):
 
         def fmt_folder(folder, subfolder): return "./" + \
             os.path.relpath(os.path.join(folder, subfolder)).replace("\\", "/")
-        # breakpoint()
+
         # rename file in folder too
         old_path = self.filename
 
-
-        self.filename = os.path.abspath(os.path.join(self.modelpath, fmt_folder(
-            'htc', subfolder), "%s.htc" % name)).replace("\\", "/")
+        self.filename = os.path.abspath(os.path.join(
+            os.path.dirname(old_path), subfolder, f"{name}.htc")).replace("\\", "/")
         
         if 'simulation' in self:
             if 'logfile' in self.simulation:
