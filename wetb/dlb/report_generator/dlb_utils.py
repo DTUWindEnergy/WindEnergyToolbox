@@ -8,6 +8,18 @@ from wetb.hawc2.sensor_search import SensorSearch
 from wetb.gtsdf.gtsdf import load
 
 
+def dlc_colors(count):
+    """Return the configured DLC colors without repeating them."""
+    colors = ['#4477AA', '#FF9800','#A6D854', '#AA3377', '#66CCEE',
+              '#F4C300', '#EE6677', '#332288', '#7A5CFA', '#BBBBBB',
+              '#994455', '#44AA99', '#CCBB44', '#661100',  '#228833',
+              '#004D40', '#F5D0A9', '#8822CC', '#333333', '#B85C00',
+              '#C4B5FD','#8C6D31']
+    if count > len(colors):
+        raise ValueError(f'DLC plots support at most {len(colors)} distinct colors; got {count}.')
+    return colors[:count]
+
+
 def write_text_file(output_path, text, encoding="utf-8"):
     """Write ``text`` to ``output_path``, creating missing parent directories.
 
@@ -127,6 +139,29 @@ def normalize_sensor_ids(sensor_input, sort_sensors=True):
     """
     sensors = list(sensor_input)
     return sorted(sensors) if sort_sensors else sensors
+
+
+def group_load_sensors(data, sensor_ids):
+    """Group matching Fx/Fy/Fz and Mx/My/Mz channels; retain other sensors."""
+    groups = {}
+    for position, sensor_id in enumerate(sensor_ids):
+        name = str(data.sensor_name.values[sensor_id])
+        description = (str(data.sensor_description.values[sensor_id])
+                       if 'sensor_description' in data.coords else name)
+        match = re.search(r'(?i)\b([fm])([xyz])\b', description)
+        if not match:
+            match = re.search(r'(?i)\b([fm])([xyz])\b', name)
+            description = name
+        if match:
+            key = (match.group(1).lower(),
+                   (description[:match.start()] + description[match.end():]).strip().lower())
+            order = 'xyz'.index(match.group(2).lower())
+        else:
+            key = ('other', position)
+            order = 0
+        groups.setdefault(key, []).append((order, position, sensor_id))
+    return [[(position, sensor_id) for _, position, sensor_id in sorted(group)[start:start + 3]]
+            for group in groups.values() for start in range(0, len(group), 3)]
 
 
 def normalize_dlc_filter(dlcs):

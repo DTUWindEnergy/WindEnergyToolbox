@@ -311,7 +311,7 @@ class ExtremeLoadsSection(ReportSection):
                 value = f"{display.loc[row_label, column]:{float_format[1:]}}"
                 display.loc[row_label, column] = (
                     f"\\cellcolor{{gray!20}}{value}"
-                    if row_base in {"Fx", "Fy", "Fz", "Mx", "My", "Mz"} and column_name == row_base
+                    if row_base in {"Fx", "Fy", "Fz", "Mx", "My", "Mz", "Fres", "Mres"} and column_name == row_base
                     else value
                 )
         return display
@@ -319,7 +319,7 @@ class ExtremeLoadsSection(ReportSection):
     @classmethod
     def dlc_extreme_loads_to_latex(
         cls, loads, sensor_input, caption="DLC extreme loads summary",
-        label="tab:dlc_extreme", float_format="%.3f", output_path=None,
+        label="tab:dlc_extreme", float_format="%.3e", output_path=None,
     ):
         """Render the precomputed extreme-load matrix as a LaTeX table."""
         selected = loads[sensor_input] if sensor_input is not None else loads
@@ -327,9 +327,21 @@ class ExtremeLoadsSection(ReportSection):
         dataframe.index = [latex_escape(index) for index in dataframe.index]
         dataframe.columns = [latex_escape(column) for column in dataframe.columns]
         dataframe = cls._highlight_diagonal(dataframe, float_format)
+        units = selected.coords.get('sensor_unit')
+        labels = []
+        for column in selected.coords['load'].values:
+            name = str(column)
+            unit = 'deg' if name in ('Theta_F', 'Theta_M') else ''
+            if not unit and units is not None and units.dims == ('load',):
+                unit = str(units.sel(load=column).item())
+                if unit.lower() in ('nan', 'none'):
+                    unit = ''
+            labels.append(latex_escape(f'{name} [{unit}]' if unit else name))
+        dataframe.columns = labels
         dataframe.index = [rf"\textbf{{{index}}}" for index in dataframe.index]
         latex = fit_table_latex_to_page(dataframe.to_latex(
             bold_rows=False, caption=caption, label=label, escape=False,
+            column_format="l" * (len(dataframe.columns) + 1),
         ))
         if output_path is not None:
             write_text_file(output_path, latex)
@@ -338,7 +350,7 @@ class ExtremeLoadsSection(ReportSection):
     @staticmethod
     def diagonal_extreme_loads_to_latex(
         extreme_data, sensor_input, caption="Diagonal extreme loads source files",
-        label="tab:diagonal_extreme_sources", float_format="%.3f", output_path=None,
+        label="tab:diagonal_extreme_sources", float_format="%.3e", output_path=None,
     ):
         """Render diagonal extreme values and their source filenames as LaTeX."""
         selected = extreme_data.isel(sensor_name=sensor_input)
@@ -354,8 +366,10 @@ class ExtremeLoadsSection(ReportSection):
                 if not values.filename.size:
                     continue
                 index = int(getattr(values, reducer)(dim="filename").item())
+                unit = values.coords.get('sensor_unit')
                 rows.append({"Load": latex_escape(base), "Driver": latex_escape(driver),
                              "Value": values.isel(filename=index).item(),
+                             "Unit": latex_escape(unit.item()) if unit is not None and unit.size == 1 else "",
                              "DLC": latex_escape(values.dlc.values[index] if "dlc" in values.coords else ""),
                              "File": latex_filename(values.filename.values[index])})
         dataframe = pd.DataFrame(rows)
@@ -363,7 +377,7 @@ class ExtremeLoadsSection(ReportSection):
             return dataframe
         latex = fit_table_latex_to_page(dataframe.to_latex(
             index=False, float_format=float_format, caption=caption, label=label,
-            escape=False, longtable=False,
+            escape=False, longtable=False, column_format="l" * len(dataframe.columns),
         ))
         if output_path is not None:
             write_text_file(output_path, latex)

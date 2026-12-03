@@ -1,10 +1,14 @@
 import numpy as np
+import pandas as pd
 import xarray as xr
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
 
 from wetb.dlb.report_generator.dlb_utils import finish_figure
-from wetb.dlb.report_generator.dlb_utils import ensure_output_dir, normalize_m_values, normalize_sensor_ids
+from wetb.dlb.report_generator.dlb_utils import dlc_colors, ensure_output_dir, normalize_m_values, normalize_sensor_ids
+from wetb.dlb.report_generator.dlb_utils import latex_escape, write_text_file
+from wetb.dlb.report_generator.dlb_latex import fit_table_latex_to_page
 from wetb.dlb.report_generator.sections.base import ReportSection
 
 
@@ -17,182 +21,142 @@ def component_sensor_title(component, sensor_name):
     return f"{component_label} {sensor_label}"
 
 
+def directional_summary_table(components, case_data):
+    """Summarize peak directional loads at each configured sensor and case."""
+    rows = []
+    for component in components.values():
+        enabled = component.enabled_sections
+        for case_name, datasets in case_data.items():
+            equivalent = datasets.get('dlb_directional_equivalent') if 'directional_equivalent' in enabled else None
+            extreme = datasets.get('dlb_directional_extreme') if 'directional_extreme' in enabled else None
+            eq_ids = component.sensor_ids.get('dlb_directional_equivalent', []) if equivalent is not None else []
+            ext_ids = component.sensor_ids.get('dlb_directional_extreme', []) if extreme is not None else []
+            eq_names = {str(equivalent.sensor_name.values[i]): m for i, m in zip(eq_ids, normalize_m_values(component.fatigue_m, eq_ids))} if eq_ids else {}
+            ext_names = {str(extreme.sensor_name.values[i]) for i in ext_ids}
+            for name in dict.fromkeys([*eq_names, *sorted(ext_names)]):
+                row = {'Component': latex_escape(component.label), 'Sensor': latex_escape(name),
+                       'Case': latex_escape(case_name), 'Peak DEL': '--', 'DEL angle': '--',
+                       'm': '--', 'Peak extreme': '--', 'Extreme angle': '--', 'DLC': '--', 'Unit': '--'}
+                units = []
+                if name in eq_names and np.isfinite(equivalent.sel(sensor_name=name, m=eq_names[name]).values).any():
+                    values = equivalent.sel(sensor_name=name, m=eq_names[name])
+                    idx = int(np.nanargmax(np.abs(values.values)))
+                    row.update({'Peak DEL': f'{values.values[idx]:.3e}', 'DEL angle': f'{values.angle.values[idx]:g}', 'm': str(eq_names[name])})
+                    if 'sensor_unit' in values.coords:
+                        units.append(str(values.sensor_unit.item()))
+                if name in ext_names and np.isfinite(extreme.sel(sensor_name=name).values).any():
+                    values = extreme.sel(sensor_name=name)
+                    idx = np.unravel_index(np.nanargmax(np.abs(values.values)), values.shape)
+                    peak = values.isel(dict(zip(values.dims, idx)))
+                    row.update({'Peak extreme': f'{peak.item():.3e}', 'Extreme angle': f'{peak.angle.item():g}'})
+                    if 'dlc' in peak.coords:
+                        row['DLC'] = latex_escape(peak.dlc.item())
+                    if 'sensor_unit' in values.coords:
+                        units.append(str(values.sensor_unit.item()))
+                if len(set(units)) > 1:
+                    raise ValueError(f'Directional load units do not match for {name}')
+                if units:
+                    row['Unit'] = latex_escape(units[0])
+                rows.append(row)
+    if not rows:
+        return ''
+    dataframe = pd.DataFrame(rows)
+    return '\n'.join(fit_table_latex_to_page(dataframe.iloc[start:start + 20].to_latex(
+        index=False, escape=False, caption='Peak directional loads' +
+        (f' (part {start // 20 + 1})' if len(dataframe) > 20 else '')))
+        for start in range(0, len(dataframe), 20))
+
+
 def plot_load_envl(
-    da: xr.DataArray,
-    sensor_input,
-    component=None,
-    sort_sensors: bool = True,
-    save_dir: str | None = None,
-    show: bool = True,
+    da: xr.DataArray, sensor_input, component=None, sort_sensors=True,
+    save_dir=None, show=True,
 ):
-    """Plot directional extreme load envelopes for one selected sensor.
-
-    Parameters
-    ----------
-    da : xarray.DataArray
-        Directional extreme-load data.
-    sensor_input : int
-        Sensor index to plot.
-    """
-
-# step 1 
-
-    da = da.isel(sensor_name=sensor_input)
-    # ``squeeze(drop=True)`` below intentionally removes the singleton
-    # ``sensor_name`` coordinate.  Keep its label for the figure title first.
-    if "sensor_name" in da.coords:
-        plot_title = str(np.asarray(da.coords["sensor_name"].values).reshape(-1)[0])
-    else:
-        plot_title = str(component or "Directional loads")
-    if 'sensor_name' in da.dims:
-        da = da.squeeze('sensor_name', drop=True)
-    # Rows are DLCs and columns are directions. This layout lets the envelope
-    # retain the DLC that governs each individual direction.
-    DLC = da.dlc.values
-    angle = da.angle.values
-    load_design = da.values
-    fig, ax = plt.subplots(1, 2, figsize=[10,6] , subplot_kw=dict(polar=True))
-
-    idx = np.argmax(load_design, axis = 0)
-    envelope = load_design#[np.arange(load_design.shape[0]), idx] 
-
-    
-    cmap = plt.get_cmap("tab20", len(DLC))
-
-    dlc_colors = {
-        dlc: cmap(i)
-        for i, dlc in enumerate(DLC)
-    }
-
-    for i in range(len(DLC)):
-        
-        plot_angle = np.append(angle, angle[0])
-        plot_ld = np.append(load_design[i,:], load_design[i,0])
-        # if DLC[i] == 'DLC12':
-        #     ax[0].plot(np.deg2rad(plot_angle),  plot_ld, '-o', label='DLC11')
-        # else:
-        col = dlc_colors.get(DLC[i], 'black')
-        ax[0].plot(np.deg2rad(plot_angle),  plot_ld, '-o', color = col,label=DLC[i])
-        ax[0].set_xticks(np.deg2rad(angle+150))  # Set tick positions and labels (every 30 degrees)
-        
-    for j in range(len(angle)):
-        # Colour each envelope point by its governing DLC, not by a single
-        # global envelope colour.
-        col = dlc_colors.get(DLC[idx[j]], 'black')
-                      
-        ax[1].plot(np.deg2rad(angle[j]),  envelope[idx[j],j], color = col,  linestyle='-', marker='o', label=DLC[idx[j]])
-        ax[1].set_xticks(np.deg2rad(angle+150))  # Set tick positions and labels (every 30 degrees)
-    
-    handles, labels = ax[0].get_legend_handles_labels()
-    nrow = 3
-
-    ncol = np.ceil(len(DLC) / nrow)
-    fig.legend(
-        handles,
-        labels,
-        loc="lower center",
-        bbox_to_anchor=(0.5, 0.),
-        ncol=ncol,
-        fontsize=12,
-    )
-    fig.suptitle(plot_title)
-    plt.tight_layout()
-
+    """Plot DLC directional loads and their shaded maximum envelope."""
+    selected = da.isel(sensor_name=sensor_input)
+    title = str(np.asarray(selected.sensor_name.values).reshape(-1)[0])
+    if 'sensor_name' in selected.dims:
+        selected = selected.squeeze('sensor_name', drop=True)
+    angle = selected.angle.values
+    theta = np.deg2rad(np.append(angle, angle[0]))
+    loads = selected.transpose('dlc', 'angle').values
+    envelope = np.max(loads, axis=0)
+    fig, ax = plt.subplots(figsize=(8, 8), subplot_kw=dict(polar=True))
+    ax.fill(theta, np.append(envelope, envelope[0]), color='red', alpha=0.12,
+            label='Maximum envelope', zorder=1)
+    colors = dlc_colors(len(selected.dlc))
+    for index, dlc in enumerate(selected.dlc.values):
+        ax.plot(theta, np.append(loads[index], loads[index, 0]), color=colors[index],
+                marker='o', alpha=0.6, label=f'DLC {dlc}', zorder=2)
+    ax.set_xticks(np.deg2rad(angle + 150))
+    ax.set_title(component_sensor_title(component, title))
+    handles, labels = ax.get_legend_handles_labels()
+    ax.legend(handles, labels, loc='upper center', bbox_to_anchor=(0.5, -0.1),
+              ncol=min(4, len(handles)), fontsize=10)
+    fig.tight_layout()
     save_path = None
     if save_dir is not None:
         save_dir = ensure_output_dir(save_dir)
-        fname = f"{plot_title.replace(" ","_").replace(":","")}.png"
-        save_path = save_dir / fname
-
+        save_path = save_dir / f"{title.replace(' ', '_').replace(':', '')}.png"
     finish_figure(fig, save_path=save_path, show=show)
 
 
 def plot_load_envl_cases(
-    cases,
-    sensor_input,
-    component=None,
-    sort_sensors: bool = True,
-    save_dir: str | None = None,
-    show: bool = True,
+    cases, sensor_input, component=None, sort_sensors=True, save_dir=None, show=True,
 ):
-    """Overlay directional extreme envelopes for one sensor across cases."""
+    """Overlay DLC loads and shaded maximum envelopes for both cases."""
     if not cases:
         return
-
     sensors = normalize_sensor_ids(sensor_input, sort_sensors)
     save_dir = ensure_output_dir(save_dir)
     reference = next(iter(cases.values()))
-
-    for local_idx, sensor_id in enumerate(sensors):
+    dlcs = sorted({str(dlc) for data in cases.values() for dlc in data.dlc.values})
+    color_by_dlc = dict(zip(dlcs, dlc_colors(len(dlcs))))
+    for sensor_id in sensors:
         ref_sensor = reference.isel(sensor_name=sensor_id)
-        angle = ref_sensor.angle.values
-        plot_angle = np.deg2rad(np.append(angle, angle[0]))
-        plot_title = str(ref_sensor.sensor_name.item())
-
-        fig, axes = plt.subplots(1, 2, figsize=(12, 6), subplot_kw=dict(polar=True))
-        colors = plt.get_cmap("tab20")
-        color_by_dlc = {}
-        case_line_styles = ("-", "--", ":", "-.")
-        case_markers = ("o", "s", "^", "D")
-
-        for case_idx, (case_name, da_case) in enumerate(cases.items()):
-            da_sensor = da_case.isel(sensor_name=sensor_id)
-            loads = da_sensor.values
-            dlcs = da_sensor.dlc.values
-            linestyle = case_line_styles[case_idx % len(case_line_styles)]
-            marker = case_markers[case_idx % len(case_markers)]
-
-            for dlc_idx, dlc in enumerate(dlcs):
-                # DLC colour is stable across cases; line style and marker are
-                # reserved for distinguishing the compared cases.
-                color_by_dlc.setdefault(str(dlc), colors(len(color_by_dlc) % 20))
-                closed_load = np.append(loads[dlc_idx], loads[dlc_idx, 0])
-                axes[0].plot(
-                    plot_angle,
-                    closed_load,
-                    color=color_by_dlc[str(dlc)],
-                    linestyle=linestyle,
-                    marker=marker,
-                    label=f"{case_name} DLC {dlc}",
-                )
-
-            envelope = loads.max(axis=0)
-            axes[1].plot(
-                plot_angle,
-                np.append(envelope, envelope[0]),
-                linestyle=linestyle,
-                marker=marker,
-                label=str(case_name),
-            )
-
-        for ax in axes:
-            ax.set_xticks(np.deg2rad(angle + 150))
-        axes[0].set_title("DLC envelopes")
-        axes[1].set_title("Maximum envelope")
-        title = component_sensor_title(component, plot_title)
-        fig.suptitle(f"{title} directional extreme comparison")
+        title = component_sensor_title(component, str(ref_sensor.sensor_name.item()))
+        fig, ax = plt.subplots(figsize=(8, 8), subplot_kw=dict(polar=True))
+        for case_idx, (case_name, data) in enumerate(cases.items()):
+            sensor = data.isel(sensor_name=sensor_id).transpose('dlc', 'angle')
+            angle = sensor.angle.values
+            theta = np.deg2rad(np.append(angle, angle[0]))
+            loads = sensor.values
+            envelope = np.max(loads, axis=0)
+            if case_idx == 0:
+                ax.fill(theta, np.append(envelope, envelope[0]), color='red', alpha=0.12, zorder=1)
+            else:
+                ax.fill(theta, np.append(envelope, envelope[0]), facecolor='none',
+                        edgecolor=(0.7, 0, 0, 0.3), hatch='///', linewidth=1, zorder=1)
+            for index, dlc in enumerate(sensor.dlc.values):
+                color = color_by_dlc[str(dlc)]
+                ax.plot(theta, np.append(loads[index], loads[index, 0]), color=color,
+                        linestyle='-' if case_idx == 0 else '--',
+                        alpha=0.6 if case_idx == 0 else 1, zorder=2)
+                ax.plot(np.deg2rad(angle), loads[index],
+                        color=color, linestyle='', marker='o' if case_idx == 0 else 's',
+                        markersize=6 if case_idx == 0 else 8,
+                        markerfacecolor=color if case_idx == 0 else 'none',
+                        alpha=0.6 if case_idx == 0 else 1, zorder=2)
+        ax.set_xticks(np.deg2rad(ref_sensor.angle.values + 150))
+        ax.set_title(f'{title} directional extreme comparison')
+        handles = [Line2D([], [], color=color_by_dlc[dlc], label=f'DLC {dlc}') for dlc in dlcs]
+        for index, case_name in enumerate(cases):
+            handles.append(Line2D([], [], color='black', marker='o' if index == 0 else 's',
+                                  markersize=6 if index == 0 else 8,
+                                  linestyle='-' if index == 0 else '--',
+                                  markerfacecolor='black' if index == 0 else 'none',
+                                  alpha=0.6 if index == 0 else 1, label=str(case_name)))
+            handles.append(Patch(facecolor=(1, 0, 0, 0.12) if index == 0 else 'none',
+                                 edgecolor=(0.7, 0, 0, 0.3),
+                                 hatch=None if index == 0 else '///',
+                                 label=f'{case_name} maximum'))
+        ax.legend(handles=handles, loc='upper center', bbox_to_anchor=(0.5, -0.1),
+                  ncol=min(4, len(handles)), fontsize=9)
         fig.tight_layout()
-        dlc_handles = [
-            Line2D([0], [0], color=color, linewidth=2, label=f"DLC {dlc}")
-            for dlc, color in color_by_dlc.items()
-        ]
-        case_handles = [
-            Line2D(
-                [0], [0], color="black",
-                linestyle=case_line_styles[index % len(case_line_styles)],
-                marker=case_markers[index % len(case_markers)], label=str(case_name),
-            )
-            for index, case_name in enumerate(cases)
-        ]
-        axes[0].legend(handles=dlc_handles + case_handles, fontsize=12, loc="best")
-        axes[1].legend(fontsize=12, loc="best")
-
+        save_path = None
         if save_dir is not None:
-            filename = f"{str(title).replace(' ', '_').replace(':', '').replace('/', '_')}_directional_extreme_comparison.png"
-            finish_figure(fig, save_path=save_dir / filename, show=show)
-        else:
-            finish_figure(fig, show=show)
-
+            name = title.replace(' ', '_').replace(':', '').replace('/', '_')
+            save_path = save_dir / f'{name}_directional_extreme_comparison.png'
+        finish_figure(fig, save_path=save_path, show=show)
 
 def plot_dir_load_envl(
     da: xr.DataArray,
@@ -293,11 +257,22 @@ def plot_dir_load_envl_cases(
             da_sensor = da_case.isel(sensor_name=[sensor_id]).sel(m=m_val)
             load_design = da_sensor.values
             plot_ld = np.append(load_design[0, :], load_design[0, 0])
+            if case_idx == 0:
+                ax.fill(np.deg2rad(plot_angle), plot_ld, color='red', alpha=0.12, zorder=1)
+            else:
+                ax.fill(np.deg2rad(plot_angle), plot_ld, facecolor='none',
+                        edgecolor=(0.7, 0, 0, 0.3), hatch='///', linewidth=1, zorder=1)
             ax.plot(
                 np.deg2rad(plot_angle),
                 plot_ld,
                 linestyle=case_line_styles[case_idx % len(case_line_styles)],
+                color = 'red',
                 marker=case_markers[case_idx % len(case_markers)],
+                markersize=6 if case_idx == 0 else 8,
+                markerfacecolor='red' if case_idx == 0 else 'none',
+                markeredgecolor='red',
+                alpha=0.6 if case_idx == 0 else 1,
+                zorder=2,
                 label=str(case_name),
             )
 
@@ -361,12 +336,48 @@ class DirectionalExtremeSection(ReportSection):
 
 
 class DirectionalEquivalentSection(ReportSection):
-    """Generate directional equivalent-load figures for report components."""
+    """Generate directional equivalent-load tables and figures."""
     key = "directional_equivalent"
     dataset_key = "dlb_directional_equivalent"
     dataset_keys = (dataset_key,)
     latex_title = "Directional Equivalent Loads"
     latex_figure_subdirectory = "figures/directional_equivalent"
+
+    @staticmethod
+    def directional_loads_table(datasets, sensor_ids, m_values, component_name, extreme_datasets=None):
+        """Render the plotted precomputed values, retaining each case and angle."""
+        rows = []
+        for sensor_id, m_value in zip(sensor_ids, m_values):
+            for case_name, data in datasets.items():
+                selected = data.isel(sensor_name=sensor_id).sel(m=m_value)
+                unit = selected.coords.get('sensor_unit')
+                for angle, value in zip(selected.angle.values, selected.values):
+                    extreme_value = None
+                    extreme = (extreme_datasets or {}).get(case_name)
+                    if extreme is not None and selected.sensor_name.item() in extreme.sensor_name.values and angle in extreme.angle.values:
+                        point = extreme.sel(sensor_name=selected.sensor_name.item(), angle=angle)
+                        if unit is not None and 'sensor_unit' in point.coords and unit.item() != point.sensor_unit.item():
+                            raise ValueError('Directional equivalent and extreme load units do not match')
+                        extreme_value = point.max('dlc').item() if 'dlc' in point.dims else point.item()
+                    rows.append({
+                        'Sensor': latex_escape(selected.sensor_name.item()),
+                        'Case': latex_escape(case_name),
+                        'm': m_value,
+                        'Angle (deg)': angle,
+                        'Equivalent load': value,
+                        'Extreme load': extreme_value,
+                        'Unit': latex_escape(unit.item()) if unit is not None else '',
+                    })
+        dataframe = pd.DataFrame(rows)
+        tables = []
+        for start in range(0, len(dataframe), 20):
+            caption = f'Directional lifetime DEL and factored extreme envelope for {latex_escape(component_name)}'
+            if len(dataframe) > 20:
+                caption += f' (part {start // 20 + 1})'
+            tables.append(fit_table_latex_to_page(dataframe.iloc[start:start + 20].to_latex(
+                index=False, escape=False, float_format='%.3e', na_rep='--', caption=caption,
+            )))
+        return '\n'.join(tables)
 
     def is_available(self):
         """Return whether precomputed directional equivalent loads are available."""
@@ -384,6 +395,10 @@ class DirectionalEquivalentSection(ReportSection):
         figure_dir.mkdir(parents=True, exist_ok=True)
         datasets = {name: data[self.dataset_key]
                     for name, data in self.report.case_data.items()}
+        extremes = {name: data.get('dlb_directional_extreme')
+                    for name, data in self.report.case_data.items()} if 'directional_extreme' in component.enabled_sections else {}
+        table = self.directional_loads_table(datasets, sensor_ids, m_values, component_name, extremes)
+        write_text_file(base_path / 'latex_tables' / 'directional_equivalent' / 'directional_equivalent.tex', table)
 
         if len(datasets) == 2:
             # Equivalent loads need the per-sensor fatigue exponent supplied
