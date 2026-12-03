@@ -118,11 +118,12 @@ def include_equivalent_png_files(plot_folder, relative_to=None):
     if summary_folder.exists():
         del_summary_pngs = sorted(summary_folder.glob("*DEL_summary.png"))
         fatigue_summary_pngs = sorted(summary_folder.glob("*fatigue_damage_summary*.png"))
+        fatigue_summary_pngs += sorted(summary_folder.glob("*fatigue_damage_comparison*.png"))
 
     short_term_folders = [
         folder for folder in sorted(plot_folder.rglob("*"))
         if folder.is_dir() and list(folder.glob("*.png"))
-        and folder != summary_folder
+        and folder != summary_folder and folder.name != 'appendix_wind_speed'
     ]
 
     parts = [include_png_file(png_file, relative_to) for png_file in del_summary_pngs]
@@ -135,7 +136,7 @@ def include_equivalent_png_files(plot_folder, relative_to=None):
 
     if short_term_folders:
         parts.append("\\Needspace{0.8\\textheight}")
-        parts.append("\\subsubsection{Short Term Equivalent Load Plots}")
+        parts.append("\\subsubsection{Short-term DEL plots}")
         for folder in short_term_folders:
             parts.append(include_png_files(folder, relative_to))
 
@@ -144,61 +145,18 @@ def include_equivalent_png_files(plot_folder, relative_to=None):
 # Explanation Text Blocks
 
 def fatigue_damage_contribution_explanation_latex():
-    """Return explanatory LaTeX for fatigue damage contribution figures."""
-    return "\n".join(
-        [
-            (
-                "The fatigue damage contribution figures show how the equivalent-load "
-                "damage is distributed across the selected fatigue DLCs. "
-            ),
-            "\\[",
-            "D_{j,v,\\theta} =",
-            "L_{\\mathrm{eq},j,v,\\theta}^{m}",
-            "\\, N_{\\mathrm{eq},j}",
-            "\\, P_{j,v,\\theta}",
-            "\\, \\frac{T_{\\mathrm{life}}}{N_{\\mathrm{seeds},j,v,\\theta} \\, T_{\\mathrm{sim},j}}",
-            "\\]",
-            (
-                "Here, $D_{j,v,\\theta}$ is the damage contribution for DLC $j$, "
-                "wind speed $v$, and wind direction $\\theta$; "
-                "$L_{\\mathrm{eq},j,v,\\theta}$ is the short-term equivalent load "
-                "for that bin; $m$ is the W\\\"ohlner component; "
-                "$N_{\\mathrm{eq},j}$ is the equivalent cycle count for the DLC; "
-                "$P_{j,v,\\theta}$ is the probability of the DLC, wind-speed, and "
-                "wind-direction bin; $T_{\\mathrm{life}}$ is the design lifetime; "
-                "$N_{\\mathrm{seeds},j,v,\\theta}$ is the number of seeds in the "
-                "bin; and $T_{\\mathrm{sim},j}$ is the simulation time for the DLC."
-            ),
-            "\\[",
-            "D_j =",
-            "\\sum_v \\sum_\\theta D_{j,v,\\theta}",
-            "\\]",
-            (
-                "The total fatigue damage contribution from DLC $j$ is found by "
-                "summing over all wind speeds and wind directions."
-            ),
-            "\\[",
-            "D_{\\mathrm{total}} =",
-            "\\sum_{j \\in J} D_j",
-            "\\]",
-            (
-                "The total fatigue damage is the sum of the DLC damage contributions "
-                "over the selected fatigue DLC set $J$."
-            ),
-            "\\[",
-            "p_j =",
-            "100 \\frac{D_j}{D_{\\mathrm{total}}}",
-            "\\]",
-            (
-                "The percentage contribution from DLC $j$ is its damage contribution "
-                "divided by the total fatigue damage. The pie chart shows $p_j$ for "
-                "each selected fatigue DLC. The wind-speed bar chart uses the same "
-                "damage calculation, but groups the summed damage by wind speed for "
-                "the selected DLC."
-            ),
-        ]
-    )
-
+    """Explain the unnormalized index and the selected-DLC contributions."""
+    return "\n".join([
+        "The fatigue damage index is an unnormalized weighted load measure, not a dimensionless physical damage fraction.",
+        "\\[D_{j,v} = \\sum_{i \\in (j,v)} w_i N_{\\mathrm{eq},i} L_{\\mathrm{eq},i}^{m}\\]",
+        "Here $i$ identifies a simulation in DLC $j$ and wind-speed bin $v$; "
+        "$w_i$ is its stored post-processing weight, $N_{\\mathrm{eq},i}$ its equivalent cycle count, "
+        "$L_{\\mathrm{eq},i}$ its short-term damage-equivalent load (DEL), and $m$ the Wohler exponent.",
+        "\\[p_j = 100 \\frac{\\sum_v D_{j,v}}{\\sum_{k \\in J} \\sum_v D_{k,v}}\\]",
+        "The stacked bars show the percentage $p_j$ for each selected DLC. "
+        "Wind-speed plots show the index by wind speed for the selected DLC. "
+        "The report's fatigue DLC filter changes these plots, not precomputed lifetime DELs.",
+    ])
 def extreme_load_bar_explanation_latex():
     """Return explanatory LaTeX for the extreme-load bar plot calculation."""
     return "\n".join(
@@ -339,6 +297,9 @@ def write_main_latex_report(
     output_dir = Path(output_dir)
 
     component_inputs = []
+    appendix = []
+    wind_appendix = []
+    directional_appendix = []
     for component_name, component in components.items():
         component_tex_path = write_component_latex_report(
             output_dir,
@@ -350,6 +311,31 @@ def write_main_latex_report(
             component_inputs.append(
                 f"\\input{{{latex_path(component_tex_path, output_dir)}}}"
             )
+        if 'statistics' in component.enabled_sections:
+            component_path = re.sub(r"\s+", "_", str(component_name).strip())
+            table_dir = output_dir / component_path / 'latex_tables' / 'stats'
+            if table_dir.exists():
+                tables = sorted(table_dir.rglob('*.tex'))
+                if tables:
+                    appendix.append(f"\\subsection{{{latex_escape(component.label)}}}")
+                    for folder in sorted({table.parent for table in tables}):
+                        if folder != table_dir:
+                            appendix.append(f"\\subsubsection{{{latex_escape(folder.name)}}}")
+                        appendix.extend(f"\\input{{{latex_path(table, output_dir)}}}"
+                                        for table in tables if table.parent == folder)
+        if 'equivalent' in component.enabled_sections:
+            component_path = re.sub(r"\s+", "_", str(component_name).strip())
+            figures = output_dir / component_path / 'figures' / 'equivalent' / 'appendix_wind_speed'
+            if figures.exists() and list(figures.glob('*.png')):
+                wind_appendix.append(f"\\subsection{{{latex_escape(component.label)}}}")
+                wind_appendix.append(include_png_files(figures, output_dir))
+        if 'directional_equivalent' in component.enabled_sections:
+            component_path = re.sub(r"\s+", "_", str(component_name).strip())
+            table_dir = output_dir / component_path / 'latex_tables' / 'directional_equivalent'
+            tables = sorted(table_dir.glob('*.tex')) if table_dir.exists() else []
+            if tables:
+                directional_appendix.append(f"\\subsection{{{latex_escape(component.label)}}}")
+                directional_appendix.extend(f"\\input{{{latex_path(table, output_dir)}}}" for table in tables)
 
     document = "\n".join(
         [
@@ -378,6 +364,8 @@ def write_main_latex_report(
             "\\tableofcontents",
             "\\clearpage",
             "\\section{Overview}",
+            "\\input{directional_summary.tex}"
+            if (output_dir / "directional_summary.tex").exists() else "",
             "\\input{component_table.tex}"
             if (output_dir / "component_table.tex").exists()
             else "",
@@ -387,8 +375,14 @@ def write_main_latex_report(
             "\\input{sensor_table.tex}"
             if (output_dir / "sensor_table.tex").exists()
             else "",
+            include_png_files(output_dir / "figures" / "overview", output_dir),
             "\\clearpage",
             "\n\n".join(component_inputs),
+            "\\clearpage\n\\appendix" if appendix or wind_appendix or directional_appendix else "",
+            "\\section{Statistics tables}\n" + "\n".join(appendix) if appendix else "",
+            "\\section{Fatigue damage index by wind speed}\n" + "\n".join(wind_appendix)
+            if wind_appendix else "",
+            "\\section{Directional loads}\n" + "\n".join(directional_appendix) if directional_appendix else "",
             "\\end{document}",
         ]
     )
@@ -596,6 +590,45 @@ def make_component_table(
         print(f"Table saved to: {file_path}")
 
     return df
+
+def make_load_case_table(dlcs, safety_factors, simulations, output_dir, filename="psf_table.tex"):
+    """Write one row per DLC with simulated conditions and safety factors."""
+    rows = []
+    for dlc in dlcs:
+        label = str(dlc)
+        dlc_key = label if label.upper().startswith('DLC') else f'DLC{label}'
+        speed_range = directions = seeds = ''
+        if simulations is not None:
+            selected = simulations.where(simulations.dlc.astype(str) == label, drop=True)
+            speeds = np.asarray(selected.wsp.values, dtype=float)
+            wind_directions = np.asarray(selected.wdir.values, dtype=float)
+            if len(speeds):
+                speed_range = f'{speeds.min():g}' if speeds.min() == speeds.max() else f'{speeds.min():g} - {speeds.max():g}'
+                directions = ', '.join(f'{direction:g}' for direction in sorted(set(wind_directions)))
+                groups = {}
+                missing_seed = False
+                for speed, direction, filename_value in zip(speeds, wind_directions, selected.filename.values):
+                    match = re.search(r'_s(\d+)(?:_|\.|$)', str(filename_value), re.I)
+                    if match is None:
+                        missing_seed = True
+                    else:
+                        groups.setdefault((speed, direction), set()).add(match.group(1))
+                if not missing_seed and groups:
+                    counts = [len(group) for group in groups.values()]
+                    seeds = str(min(counts)) if min(counts) == max(counts) else f'{min(counts)} - {max(counts)}'
+        rows.append({'DLC': latex_escape(dlc_key), 'Wind speed [m/s]': speed_range,
+                     'Wind direction [deg]': directions, 'Seeds per condition': seeds,
+                     'Partial safety factor': safety_factors.get(dlc_key, '')})
+    if not rows:
+        write_text_file(Path(output_dir) / filename, '')
+        return
+    dataframe = pd.DataFrame(rows)
+    latex = fit_table_latex_to_page(dataframe.to_latex(
+        index=False, escape=False, column_format='lllll', float_format='%.3f',
+        caption='Load case parameters and partial safety factors', label='tab:load-case-parameters'))
+    write_text_file(Path(output_dir) / filename, latex)
+    return dataframe
+
 
 def make_psf_table(
     dlcs,

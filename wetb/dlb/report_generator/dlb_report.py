@@ -2,14 +2,14 @@
 
 from pathlib import Path
 import xarray as xr
-
+import numpy as np
 from wetb.dlb.report_generator.dlb_components import Component
 from wetb.dlb.dlb_postprocs import (
     add_coords_from_filename,
 )
 from wetb.dlb.report_generator.dlb_latex import (
     make_component_table,
-    make_psf_table,
+    make_load_case_table,
     make_sensor_table,
     write_main_latex_report,
 )
@@ -123,6 +123,7 @@ def make_front_matter(components, data, output_dir):
     """Generate report-wide tables that are not tied to one specific section."""
     make_component_table(components, output_dir=output_dir, filename="component_table.tex")
     report_dlcs = []
+    load_cases = None
     # Pick the first per-simulation dataset with DLC coordinates. Its sequence
     # determines the display order of the report-wide safety-factor table.
     for dataset_key in (
@@ -137,6 +138,8 @@ def make_front_matter(components, data, output_dir):
             report_dlcs = list(
                 dict.fromkeys(str(dlc) for dlc in data[dataset_key]["dlc"].values)
             )
+            if all(key in data[dataset_key].coords for key in ('filename', 'wsp', 'wdir')):
+                load_cases = data[dataset_key]
             break
 
     # make psf table    
@@ -146,13 +149,8 @@ def make_front_matter(components, data, output_dir):
             dlc.removeprefix('DLC') if dlc.upper().startswith('DLC') else dlc
             for dlc in safety_factors
         ]
-    if safety_factors is not None:
-        make_psf_table(report_dlcs, safety_factors, output_dir=output_dir, filename="psf_table.tex")
-    else:
-        print(
-            "WARNING: No stored partial safety factors were found; omitting "
-            "the safety factor table."
-        )
+    make_load_case_table(report_dlcs, safety_factors or {}, load_cases,
+                         output_dir=output_dir, filename="psf_table.tex")
 
     # make sensor table
     sensor_table_data = None
@@ -226,7 +224,9 @@ class DLBReport:
         DLC selection for datasets retaining a DLC coordinate. The filter does
         not alter precomputed aggregated DLB results.
     fatigue_dlc_list : iterable, optional
-        DLC labels included in fatigue-contribution plots.
+        DLC labels included in fatigue damage contribution plots. This filter
+        does not alter precomputed lifetime DELs or recalculate damage indices;
+        their DLC selection is determined during post-processing.
 
     Attributes
     ----------
@@ -454,6 +454,7 @@ class DLBReport:
                 f"the requested sections {sorted(requested_sections)}; "
                 + "; ".join(details)
             )
+        differences = []
         # Compare metadata only for datasets that participate in output.
         for dataset_key in sorted(reference_keys):
             reference = reference_data[dataset_key]
@@ -466,19 +467,38 @@ class DLBReport:
             if not has_sensors:
                 continue
 
-            for coordinate in ("sensor_name", "sensor_description", "sensor_unit"):
+            for coordinate in ("sensor_name",):
                 reference_coordinate = reference.coords.get(coordinate)
                 comparison_coordinate = comparison.coords.get(coordinate)
+
                 if (reference_coordinate is None) != (comparison_coordinate is None):
                     raise ValueError(
                         f"Comparison dataset '{dataset_key}' has inconsistent "
                         f"{coordinate} metadata."
                     )
-                if (reference_coordinate is not None
-                        and not reference_coordinate.identical(comparison_coordinate)):
+
+                if reference_coordinate is None:
+                    continue
+
+                # Ignore all whitespace differences
+                ref_values = np.array([
+                    "".join(s.split()) for s in reference_coordinate.values
+                ])
+                comp_values = np.array([
+                    "".join(s.split()) for s in comparison_coordinate.values
+                ])
+
+                if ref_values.shape != comp_values.shape:
                     raise ValueError(
-                        f"Comparison cases have different {coordinate} ordering "
-                        f"for dataset '{dataset_key}'."
+                        f"Different {coordinate} shapes for dataset '{dataset_key}'."
+                    )
+
+                # Find remaining differences
+                for i in np.flatnonzero(ref_values != comp_values):
+                    differences.append(
+                        f"{dataset_key} | {coordinate} | Sensor {i}: "
+                        f"{reference_coordinate.values[i]!r} != "
+                        f"{comparison_coordinate.values[i]!r}"
                     )
 
             for component_name, component in self.components.items():
@@ -489,6 +509,12 @@ class DLBReport:
                         f"Component '{component_name}' selects different sensors "
                         f"in comparison dataset '{dataset_key}'."
                     )
+        if differences:
+            print("\nSensor differences (ignoring whitespace):")
+            print("\n".join(differences))
+
+            if input("\nProceed anyway? [y/N]: ").strip().lower() not in ("y", "yes"):
+                raise ValueError("Comparison cancelled by user.")
 
     def resolve_component_ids(self):
         """ Find and store every component's sensor indexes in the reference case for the different data sets."""
@@ -505,6 +531,12 @@ class DLBReport:
             self.case_data[self.reference_case],
             self.output_dir,
         )
+        from wetb.dlb.report_generator.sections.directional import directional_summary_table
+        from wetb.dlb.report_generator.dlb_utils import write_text_file
+        write_text_file(self.output_dir / 'directional_summary.tex',
+                        directional_summary_table(self.components, self.case_data))
+        from wetb.dlb.report_generator.sections.statistics import plot_operating_responses
+        plot_operating_responses(self.case_data, self.output_dir / 'figures' / 'overview')
 
     def generate_sections(self):
         """Generate available requested sections for each configured component."""

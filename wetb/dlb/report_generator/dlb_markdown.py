@@ -57,36 +57,19 @@ def latex_caption_to_markdown(source, fallback):
 
 
 def fatigue_damage_contribution_explanation_markdown():
-    """Return the fatigue-damage calculation explanation in Markdown form."""
-    return "\n\n".join(
-        [
-            "#### Fatigue damage contribution calculation",
-            (
-                "The fatigue damage contribution figures show how equivalent-load damage is "
-                "distributed across the selected fatigue DLCs."
-            ),
-            "$$D_{j,v,\\theta} = L_{\\mathrm{eq},j,v,\\theta}^{m} N_{\\mathrm{eq},j} "
-            "P_{j,v,\\theta} \\frac{T_{\\mathrm{life}}}{N_{\\mathrm{seeds},j,v,\\theta} "
-            "T_{\\mathrm{sim},j}}$$",
-            (
-                "Here, $D_{j,v,\\theta}$ is the damage contribution for DLC $j$, wind speed $v$, "
-                "and wind direction $\\theta$; $L_{\\mathrm{eq},j,v,\\theta}$ is the short-term "
-                "equivalent load; $m$ is the Wöhler exponent; $N_{\\mathrm{eq},j}$ is the "
-                "equivalent cycle count; $P_{j,v,\\theta}$ is the bin probability; "
-                "$T_{\\mathrm{life}}$ is the design lifetime; $N_{\\mathrm{seeds},j,v,\\theta}$ "
-                "is the number of seeds; and $T_{\\mathrm{sim},j}$ is the simulation time."
-            ),
-            "$$D_j = \\sum_v \\sum_\\theta D_{j,v,\\theta}, \\qquad "
-            "D_{\\mathrm{total}} = \\sum_{j \\in J} D_j, \\qquad "
-            "p_j = 100 \\frac{D_j}{D_{\\mathrm{total}}}$$",
-            (
-                "The pie chart shows $p_j$, the percentage contribution from each selected DLC. "
-                "The wind-speed bar chart uses the same damage calculation, summed by wind speed."
-            ),
-        ]
-    )
-
-
+    """Explain the unnormalized index and selected-DLC contributions."""
+    return "\n\n".join([
+        "#### Fatigue damage contribution calculation",
+        "The fatigue damage index is an unnormalized weighted load measure, not a dimensionless physical damage fraction.",
+        "$$D_{j,v} = \\sum_{i \\in (j,v)} w_i N_{\\mathrm{eq},i} L_{\\mathrm{eq},i}^{m}$$",
+        "Here i identifies a simulation in DLC j and wind-speed bin v; $w_i$ is its stored post-processing weight, "
+        "$N_{\\mathrm{eq},i}$ its equivalent cycle count, $L_{\\mathrm{eq},i}$ its short-term "
+        "damage-equivalent load (DEL), and m the Wöhler exponent.",
+        "$$p_j = 100 \\frac{\\sum_v D_{j,v}}{\\sum_{k \\in J} \\sum_v D_{k,v}}$$",
+        "The stacked bars show the percentage $p_j$ for each selected DLC. Wind-speed plots show "
+        "the index by wind speed for the selected DLC. The report's fatigue DLC filter changes these "
+        "plots, not precomputed lifetime DELs.",
+    ])
 def extreme_load_bar_explanation_markdown():
     """Return the extreme-load bar-plot calculation explanation in Markdown form."""
     return "\n\n".join(
@@ -168,7 +151,6 @@ def build_markdown_section(component_dir, section_key, output_dir):
     """Build Markdown for one report section from its generated assets."""
     section_title = SECTION_TITLES[section_key]
     table_folders = {
-        "statistics": component_dir / "latex_tables" / "stats",
         "extreme": component_dir / "latex_tables" / "extreme",
         "equivalent": component_dir / "latex_tables" / "eq_load",
     }
@@ -184,6 +166,8 @@ def build_markdown_section(component_dir, section_key, output_dir):
     figure_folder = figure_folders[section_key]
     table_files = sorted(table_folder.rglob("*.tex")) if table_folder and table_folder.exists() else []
     figure_files = sorted(figure_folder.rglob("*.png")) if figure_folder.exists() else []
+    if section_key == "equivalent":
+        figure_files = [path for path in figure_files if 'appendix_wind_speed' not in path.parts]
     if not table_files and not figure_files:
         return ""
 
@@ -199,7 +183,8 @@ def build_markdown_section(component_dir, section_key, output_dir):
         if section_key == "extreme":
             figures.append(extreme_load_bar_explanation_markdown())
         if section_key == "equivalent" and any(
-            "fatigue_damage_summary" in figure_path.name for figure_path in figure_files
+            "fatigue_damage_summary" in figure_path.name or "fatigue_damage_comparison" in figure_path.name
+            for figure_path in figure_files
         ):
             figures.append(fatigue_damage_contribution_explanation_markdown())
         for figure_path in figure_files:
@@ -218,11 +203,12 @@ def write_markdown_report(output_dir, components, filename="report.md", title="C
     lines = [f"# {str(title).replace('\n', ' ').replace('#', '\\#')}", "", "## Overview", ""]
 
     overview_tables = [
+        output_dir / "directional_summary.tex",
         output_dir / "component_table.tex",
         output_dir / "psf_table.tex",
         output_dir / "sensor_table.tex",
     ]
-    existing_overview_tables = [path for path in overview_tables if path.exists()]
+    existing_overview_tables = [path for path in overview_tables if path.exists() and path.stat().st_size]
     if existing_overview_tables:
         # lines.extend(["", "## Overview"])
         for path in existing_overview_tables:
@@ -232,6 +218,11 @@ def write_markdown_report(output_dir, components, filename="report.md", title="C
                     path.read_text(encoding="utf-8"), path, output_dir, "###"
                 ),
             ])
+
+    for figure_path in sorted((output_dir / "figures" / "overview").glob("*.png")):
+        caption = markdown_title_from_stem(figure_path.stem)
+        lines.extend(["", f"### {caption}", "",
+                      f"![{caption}](<{latex_path(figure_path, output_dir).replace(' ', '%20')}>)"])
 
     for component_name, component in components.items():
         component_dir = output_dir / re.sub(r"\s+", "_", str(component_name).strip())
@@ -245,6 +236,57 @@ def write_markdown_report(output_dir, components, filename="report.md", title="C
         component_label = str(component.label).replace("\n", " ").replace("#", "\\#")
         lines.extend(["", f"# {component_label}"])
         lines.extend(["", "\n\n".join(sections)])
+
+    appendix = []
+    for component_name, component in components.items():
+        if "statistics" not in component.enabled_sections:
+            continue
+        component_dir = output_dir / re.sub(r"\s+", "_", str(component_name).strip())
+        table_dir = component_dir / "latex_tables" / "stats"
+        tables = sorted(table_dir.rglob("*.tex")) if table_dir.exists() else []
+        if tables:
+            component_label = str(component.label).replace("\n", " ").replace("#", "\\#")
+            appendix.append(f"## {component_label}")
+            for folder in sorted({table.parent for table in tables}):
+                if folder != table_dir:
+                    appendix.append(f"### {folder.name.replace('#', r'\#')}")
+                for path in tables:
+                    if path.parent == folder:
+                        appendix.append(markdown_table_block(
+                            path.read_text(encoding="utf-8"), path, output_dir))
+    if appendix:
+        lines.extend(["", "# Appendix: Statistics tables", "", "\n\n".join(appendix)])
+
+    directional_appendix = []
+    for component_name, component in components.items():
+        if 'directional_equivalent' not in component.enabled_sections:
+            continue
+        component_dir = output_dir / re.sub(r"\s+", "_", str(component_name).strip())
+        table_dir = component_dir / 'latex_tables' / 'directional_equivalent'
+        tables = sorted(table_dir.glob('*.tex')) if table_dir.exists() else []
+        if tables:
+            directional_appendix.append(f"## {str(component.label).replace('#', r'\#')}")
+            directional_appendix.extend(markdown_table_block(path.read_text(encoding='utf-8'), path, output_dir)
+                                        for path in tables)
+    if directional_appendix:
+        lines.extend(['', '# Appendix: Directional loads', '', '\n\n'.join(directional_appendix)])
+
+    wind_appendix = []
+    for component_name, component in components.items():
+        if "equivalent" not in component.enabled_sections:
+            continue
+        component_dir = output_dir / re.sub(r"\s+", "_", str(component_name).strip())
+        figures = component_dir / "figures" / "equivalent" / "appendix_wind_speed"
+        paths = sorted(figures.glob("*.png")) if figures.exists() else []
+        if paths:
+            component_label = str(component.label).replace("\n", " ").replace("#", "\\#")
+            wind_appendix.append(f"## {component_label}")
+            for path in paths:
+                caption = markdown_title_from_stem(path.stem)
+                wind_appendix.extend([f"### {caption}",
+                    f"![{caption}](<{latex_path(path, output_dir).replace(' ', '%20')}>)"])
+    if wind_appendix:
+        lines.extend(["", "# Appendix: Fatigue damage index by wind speed", "", "\n\n".join(wind_appendix)])
 
     output_path = output_dir / filename
     output_path.parent.mkdir(parents=True, exist_ok=True)
