@@ -714,13 +714,15 @@ def get_DLB_eq_loads(eq_loads,
     return DLB_eq_loads
 
 def get_DLB_damage_by_dlc_wsp(eq_loads, weight_list, neq_individual=None):
-    """Return unnormalized fatigue damage grouped by DLC and wind speed.
+    """Return an unnormalized fatigue damage index by DLC and wind speed.
 
     Each simulation contributes ``weight * neq_individual * eq_loads**m``.
     The input must have filename-indexed ``dlc`` and ``wsp`` coordinates;
     only DLCs present in ``neq_individual`` are included, as in
     :func:`get_DLB_eq_loads`. The result has ``dlc`` and ``wsp`` dimensions
-    in addition to the non-filename dimensions of ``eq_loads``. Missing
+    in addition to the non-filename dimensions of ``eq_loads``. This index
+    supports relative contributions and is not a dimensionless damage fraction.
+    Missing
     DLC/wind-speed combinations have zero contribution.
     """
     if neq_individual is None:
@@ -892,6 +894,8 @@ def get_weight_list(dataarray,
         DataArray containing the weight (real time / simulation time) for each simulation
 
     """
+    Vr = np.fix(Vr) # truncate Vr to match wsp coords with file name 
+
     if wsp_dist is None:
         wsp_list = np.array(range(Vin, int(0.7*Vref) + Vstep, Vstep))
         
