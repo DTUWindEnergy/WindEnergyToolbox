@@ -21,6 +21,7 @@ class HAWC2_IEC_DLC_Writer(HAWC2InputWriter):
                  nxyz=(8192, 64, 64),
                  dont_scale=False,
                  std_scaling=None,
+                 box_margin=0.1,
                  controller='dtu_we_controller',
                  generator_servo='generator_servo',
                  pitch_servo='servo_with_limits',
@@ -44,6 +45,7 @@ class HAWC2_IEC_DLC_Writer(HAWC2InputWriter):
                                   nxyz=nxyz,
                                   dont_scale=dont_scale,
                                   std_scaling=std_scaling,
+                                  box_margin=box_margin,
                                   controller=controller,
                                   generator_servo=generator_servo,
                                   pitch_servo=pitch_servo,
@@ -89,7 +91,7 @@ class HAWC2_IEC_DLC_Writer(HAWC2InputWriter):
             htc.wind.scale_time_start = self.time_start
             htc.add_mann_turbulence(self.L, self.ae, self.Gamma, seed, self.high_frq_compensation,
                                     no_grid_points=self.nxyz,
-                                    box_dimension=(kwargs['simulation_time'] * kwargs['V_hub'], self.diameter, self.diameter),
+                                    box_dimension=(kwargs['simulation_time'] * kwargs['V_hub'], self.diameter * (1 + self.box_margin), self.diameter * (1 + self.box_margin)),
                                     dont_scale=self.dont_scale, std_scaling=self.std_scaling)
         else:
             raise NotImplementedError(seed)
