@@ -1,13 +1,28 @@
 """Configure prescribed-operation HAWC2 turbine models with WETB."""
 
 from dataclasses import dataclass
+from itertools import product
 from math import pi
 from os.path import relpath
 from pathlib import Path
 from typing import Optional
 
+import numpy as np
+
 from wetb.hawc2.htc_file import HTCFile
 from wetb.hawc2.st_file import StFile
+
+
+@dataclass(frozen=True)
+class HAWC2BladeSpan:
+    """Sensor position along a blade's c2_def arc length.
+
+    ``fraction`` is relative to blade length (0=root, 1=tip). ``None`` requests
+    one sensor at every c2_def station. Use this in an output sensor's values.
+    """
+
+    body: str = 'blade1'
+    fraction: Optional[float] = None
 
 
 @dataclass
@@ -25,6 +40,14 @@ class HAWC2TurbineModel:
     ``aerodynamics=None`` retains the master's aerodynamic models; otherwise
     supply dynstall_method, induction_method, tiploss_method, unsteady and
     near_wake settings using native HAWC2 options. The latter two are dictionaries.
+
+    ``output_sensors`` extends the standard time, wind and rotor channels with
+    (type, sensor, values, comment) tuples passed to ``output.add_sensor``.
+    Values may include ``HAWC2BladeSpan`` positions resolved from the master.
+    Optional output filenames and logfile override the case-name defaults;
+    relative paths are interpreted by HAWC2 relative to ``model_path``.
+    ``radial_output_filename`` applies to every output_at_time section, whose
+    sampling time is set to ``time_stop``. Output filenames omit extensions.
     """
 
     model_path: Path
@@ -44,6 +67,11 @@ class HAWC2TurbineModel:
     aerodynamic_sections_per_blade: int
     stiffness_scale: float = 1.
     aerodynamics: Optional[dict] = None
+    output_sensors: tuple = ()
+    output_filename: Optional[Path] = None
+    radial_output_filename: Optional[Path] = None
+    logfile: Optional[Path] = None
+    output_format: str = 'gtsdf64'
 
 
 def configure_master_htc(model: HAWC2TurbineModel, path: Path) -> HTCFile:
@@ -53,13 +81,13 @@ def configure_master_htc(model: HAWC2TurbineModel, path: Path) -> HTCFile:
     relative to ``model.model_path``; pass that directory as ``modelpath``
     when reloading the saved HTC. Scaled structural files are saved beside
     the destination in ``<stem>_stiff/``. Original HTC and structural files
-    are preserved. Output channels can be extended on the returned object,
-    then persisted with ``htc.save()``.
+    are preserved. Sensors, output paths and format are configured from the
+    dataclass before saving; the returned object is ready for simulation.
 
     Parameters
     ----------
     model : HAWC2TurbineModel
-        Turbine, prescribed operation, inflow and simulation settings.
+        Turbine, prescribed operation, inflow, simulation and output settings.
     path : str or pathlib.Path
         Destination HTC, distinct from the master HTC.
 
@@ -112,7 +140,28 @@ def configure_master_htc(model: HAWC2TurbineModel, path: Path) -> HTCFile:
     htc.set_name(model.case_name)
     htc.set_time(0, model.time_stop, step=model.time_step)
     htc.simulation.initial_condition = model.initial_condition
-    htc.output.data_format = 'gtsdf64'
+    htc.output.data_format = model.output_format
+    if model.output_filename is not None:
+        htc.output.filename = str(model.output_filename)
+    if model.logfile is not None:
+        htc.simulation.logfile = str(model.logfile)
+    for name, section in htc.contents.items():
+        if name.startswith('output_at_time'):
+            section.time = model.time_stop
+            if model.radial_output_filename is not None:
+                section.filename = str(model.radial_output_filename)
+    for sensor_type, sensor, values, comment in model.output_sensors:
+        positions = []
+        for value in values:
+            if isinstance(value, HAWC2BladeSpan):
+                blade = htc.new_htc_structure.get_section(value.body)
+                centerline = np.array([line.values[1:4] for line in blade.c2_def if line.name_ == 'sec'])
+                stations = np.r_[0., np.cumsum(np.linalg.norm(np.diff(centerline, axis=0), axis=1))]
+                positions.append(stations if value.fraction is None else [value.fraction * stations[-1]])
+            else:
+                positions.append([value])
+        for sensor_values in product(*positions):
+            htc.output.add_sensor(sensor_type, sensor, list(sensor_values), comment=comment)
     htc.wind.wsp, htc.wind.density = model.wind_speed, model.density
     htc.wind.turb_format, htc.wind.tint, htc.wind.shear_format = 0, 0, [1, 0]
     for body in htc.new_htc_structure:
