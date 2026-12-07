@@ -15,8 +15,8 @@ class HAWC2TurbineModel:
     """Inputs for a prescribed-operation, three-bladed HAWC2 turbine.
 
     ``master_htc`` is relative to ``model_path`` or absolute. The master must
-    use the IEA reference-model structure: towertop, connector, shaft, hub1–3,
-    blade1–3, shaft_rot and pitch1–3 bearings. Controller DLLs, hydrodynamics
+    use the IEA reference-model structure: towertop, connector, shaft, hub1-3,
+    blade1-3, shaft_rot and pitch1-3 bearings. Controller DLLs, hydrodynamics
     and aerodynamic drag are removed for actuator-line use.
 
     Angles are in degrees, speed in rpm, time in seconds, wind speed in m/s
