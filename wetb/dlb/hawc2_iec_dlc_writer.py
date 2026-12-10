@@ -215,22 +215,25 @@ class HAWC2_IEC_DLC_Writer(HAWC2InputWriter):
                           + 'placing "cut-in time" in constant {constant_cutin} comment.')
         setattr(controller.init, f'constant__{constant_cutin}' if constant_cutin > 1 else 'constant', [constant_cutin, simulation_time + 1])
         for orientation in htc.new_htc_structure.orientation:
-            if shaft_mbdy in str(orientation['mbdy2']):
-                if 'mbdy2_ini_rotvec_d1' in orientation.keys():
-                    orientation['mbdy2_ini_rotvec_d1'][3] = 0
-                break
+            if 'mbdy2' in orientation:
+                if shaft_mbdy in str(orientation['mbdy2']):
+                    if 'mbdy2_ini_rotvec_d1' in orientation.keys():
+                        orientation['mbdy2_ini_rotvec_d1'][3] = 0
+                    break
         
     def set_rotor_locked(self, htc, shaft_mbdy, shaft_constraint, azimuth):
         for constraint in htc.new_htc_structure.constraint:
-            if shaft_constraint in str(constraint.name):
-                constraint.name_ = 'bearing3'
-                constraint.add_line('omegas', [0])
-                break
+            if 'name' in constraint:
+                if shaft_constraint in str(constraint.name):
+                    constraint.name_ = 'bearing3'
+                    constraint.add_line('omegas', [0])
+                    break
         for orientation in htc.new_htc_structure.orientation:
-            if shaft_mbdy in str(orientation['mbdy2']):
-                orientation.add_line('mbdy2_eulerang', [0, 0, azimuth], 'azimuth')
-                if 'mbdy2_ini_rotvec_d1' in orientation.keys():
-                    orientation.contents.move_to_end('mbdy2_ini_rotvec_d1')
+            if 'mbdy2' in orientation:
+                if shaft_mbdy in str(orientation['mbdy2']):
+                    orientation.add_line('mbdy2_eulerang', [0, 0, azimuth], 'azimuth')
+                    if 'mbdy2_ini_rotvec_d1' in orientation.keys():
+                        orientation.contents.move_to_end('mbdy2_ini_rotvec_d1')
                   
 
 if __name__ == '__main__':
