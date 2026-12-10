@@ -214,7 +214,6 @@ class HAWC2_IEC_DLC_Writer(HAWC2InputWriter):
                           ' Please verify your htc file is correct. Disable warning by '
                           + 'placing "cut-in time" in constant {constant_cutin} comment.')
         setattr(controller.init, f'constant__{constant_cutin}' if constant_cutin > 1 else 'constant', [constant_cutin, simulation_time + 1])
-        htc.aero.induction_method = 0
         
     def set_rotor_locked(self, htc, shaft_mbdy, shaft_constraint, azimuth):
         for constraint in htc.new_htc_structure.constraint:
