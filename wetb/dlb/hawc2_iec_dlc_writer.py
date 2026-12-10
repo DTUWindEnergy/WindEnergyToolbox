@@ -21,7 +21,7 @@ class HAWC2_IEC_DLC_Writer(HAWC2InputWriter):
                  nxyz=(8192, 64, 64),
                  dont_scale=False,
                  std_scaling=None,
-                 box_margin=0.1,
+                 box_margin=0.0,
                  controller='dtu_we_controller',
                  generator_servo='generator_servo',
                  pitch_servo='servo_with_limits',
