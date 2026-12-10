@@ -146,9 +146,9 @@ class HAWC2_IEC_DLC_Writer(HAWC2InputWriter):
             T = Operation['T']
             self.set_shutdown_time(htc, self.controller, self.constant_cutout, self.constant_shutdown_type, self.time_start + T, self.stop_type['Emergency'])
         elif Operation['type'] == 'Parked':
-            self.set_parked(htc, self.controller, self.constant_cutin, self.time_start + kwargs['simulation_time'])
+            self.set_parked(htc, self.controller, self.constant_cutin, self.time_start + kwargs['simulation_time'], self.shaft_mbdy)
         elif Operation['type'] == 'RotorLocked':
-            self.set_parked(htc, self.controller, self.constant_cutin, self.time_start + kwargs['simulation_time'])
+            self.set_parked(htc, self.controller, self.constant_cutin, self.time_start + kwargs['simulation_time'], self.shaft_mbdy)
             azimuth = Operation['Azi']
             self.set_rotor_locked(htc, self.shaft_mbdy, self.shaft_constraint, azimuth)
         else:
@@ -207,13 +207,23 @@ class HAWC2_IEC_DLC_Writer(HAWC2InputWriter):
                           + 'placing "stop type" in constant {constant_shutdown_type} comment.')
         setattr(controller.init, f'constant__{constant_shutdown_type}' if constant_shutdown_type > 1 else 'constant', [constant_shutdown_type, stop_type])
         
-    def set_parked(self, htc, controller, constant_cutin, simulation_time):
+    def set_parked(self, htc, controller, constant_cutin, simulation_time, shaft_mbdy):
         controller = htc.dll.get_subsection_by_name(controller, 'name')
         if 'cut-in time' not in getattr(controller.init, f'constant__{constant_cutin}').comments.lower():
             warnings.warn(f'Assuming constant {constant_cutin} in controller DLL is cut-in time!'
                           ' Please verify your htc file is correct. Disable warning by '
                           + 'placing "cut-in time" in constant {constant_cutin} comment.')
         setattr(controller.init, f'constant__{constant_cutin}' if constant_cutin > 1 else 'constant', [constant_cutin, simulation_time + 1])
+        for orientation in htc.new_htc_structure.orientation:
+            try:
+                if shaft_mbdy in str(orientation['mbdy2' if 'mbdy2' in orientation.keys() else 'body2']):
+                    if 'mbdy2_ini_rotvec_d1' in orientation.keys():
+                        orientation['mbdy2_ini_rotvec_d1'][3] = 0
+                    if 'body2_ini_rotvec_d1' in orientation.keys():
+                        orientation['body2_ini_rotvec_d1'][3] = 0
+                    break
+            except:
+                continue
         
     def set_rotor_locked(self, htc, shaft_mbdy, shaft_constraint, azimuth):
         for constraint in htc.new_htc_structure.constraint:
