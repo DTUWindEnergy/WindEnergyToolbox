@@ -215,11 +215,12 @@ class HAWC2_IEC_DLC_Writer(HAWC2InputWriter):
                           + 'placing "cut-in time" in constant {constant_cutin} comment.')
         setattr(controller.init, f'constant__{constant_cutin}' if constant_cutin > 1 else 'constant', [constant_cutin, simulation_time + 1])
         for orientation in htc.new_htc_structure.orientation:
-            if 'mbdy2' in orientation:
+            try:
                 if shaft_mbdy in str(orientation['mbdy2']):
-                    if 'mbdy2_ini_rotvec_d1' in orientation.keys():
-                        orientation['mbdy2_ini_rotvec_d1'][3] = 0
+                    orientation['mbdy2_ini_rotvec_d1'][3] = 0
                     break
+            except KeyError:
+                pass    
         
     def set_rotor_locked(self, htc, shaft_mbdy, shaft_constraint, azimuth):
         for constraint in htc.new_htc_structure.constraint:
@@ -229,12 +230,17 @@ class HAWC2_IEC_DLC_Writer(HAWC2InputWriter):
                     constraint.add_line('omegas', [0])
                     break
         for orientation in htc.new_htc_structure.orientation:
-            if 'mbdy2' in orientation:
+            if orientation.name_ == 'relative':
                 if shaft_mbdy in str(orientation['mbdy2']):
                     orientation.add_line('mbdy2_eulerang', [0, 0, azimuth], 'azimuth')
-                    if 'mbdy2_ini_rotvec_d1' in orientation.keys():
+                    try:
                         orientation.contents.move_to_end('mbdy2_ini_rotvec_d1')
-                  
+                    except KeyError:
+                        try:
+                            orientation.contents.move_to_end('body2_ini_rotvec_d1')
+                        except KeyError:
+                            pass
+                    break                  
 
 if __name__ == '__main__':
     dlb = DTU_IEC61400_1_Ref_DLB(iec_wt_class='1A', Vin=4, Vout=26, Vr=10, D=180, z_hub=90)
