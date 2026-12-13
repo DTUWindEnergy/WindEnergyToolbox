@@ -112,7 +112,7 @@ class HAWC2TurbineModel:
     Angles use degrees, speed rpm, gravity m/s², time seconds, density kg/m³.
     rigid=True requires a native HAWC2 core supporting solver 3 and rigid
     main bodies, in both standalone and H2Lib; structural files are unchanged.
-    solvertype=None retains the master's solver for flexible operation.
+    Flexible operation uses solver 2; rigid operation uses solver 3.
     aerodynamics=None preserves native settings, including 3d_correct_method.
     Use an explicit '3d_correct_method': None to remove that command.
     radial_output_policy is 'replace' or 'preserve': preserve retains existing
@@ -136,7 +136,6 @@ class HAWC2TurbineModel:
     initial_condition: int
     aerodynamic_sections_per_blade: int
     rigid: bool = False
-    solvertype: Optional[int] = None
     aerodynamics: Optional[dict] = None
     output_sensors: tuple = ()
     output_filename: Optional[Path] = None
@@ -290,7 +289,7 @@ class HTCExtensions(object):
                     dll.delete()
             if not self.dll.contents:
                 del self.dll
-        self.set_structure(model.rigid, model.gravity_in_m_s2, model.solvertype)
+        self.set_structure(model.rigid, model.gravity_in_m_s2)
         self.set_prescribed_operation(layout, model.omega_rpm, model.pitch_in_deg,
                                       model.yaw_in_deg, model.tilt_in_deg, model.cone_in_deg)
         self.set_aerodynamics(model.aerodynamic_sections_per_blade, model.aerodynamics)
@@ -306,12 +305,9 @@ class HTCExtensions(object):
         self.configure_outputs(model)
         return self
 
-    def set_structure(self, rigid, gravity_in_m_s2, solvertype=None):
-        """Use native rigidity and physical gravity, including copy sources."""
-        if rigid:
-            self.simulation.solvertype = 3
-        elif solvertype is not None:
-            self.simulation.solvertype = solvertype
+    def set_structure(self, rigid, gravity_in_m_s2):
+        """Select solver 2/3 for flexible/rigid bodies, including copy sources."""
+        self.simulation.solvertype = 3 if rigid else 2
         for body in self.new_htc_structure:
             if body.name_ == 'main_body':
                 body.gravity = gravity_in_m_s2
