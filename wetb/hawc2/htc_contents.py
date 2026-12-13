@@ -308,6 +308,7 @@ class HTCSection(HTCContents):
         copy = self.__class__(name=self.name_, begin_comments=self.begin_comments, end_comments=self.end_comments)
         for k, v in self.contents.items():
             copy.contents[k] = v.copy()
+            copy.contents[k].parent = copy
         return copy
 
 
@@ -425,7 +426,8 @@ class HTCOutputSection(HTCSection):
 
     def copy(self):
         copy = HTCSection.copy(self)
-        copy.sensors = list.copy(self.sensors)
+        for sensor in self.sensors:
+            copy._add_sensor(sensor.copy())
         return copy
 
 
@@ -454,7 +456,9 @@ class HTCOutputAtTimeSection(HTCOutputSection):
                                            begin_comments=self.begin_comments, end_comments=self.end_comments)
         for k, v in self.contents.items():
             copy.contents[k] = v.copy()
-        copy.sensors = list.copy(self.sensors)
+            copy.contents[k].parent = copy
+        for sensor in self.sensors:
+            copy._add_sensor(sensor.copy())
         return copy
 
 
@@ -468,6 +472,9 @@ class HTCSensor(HTCLine):
         self.sensor = sensor
         self.values = list(values)
         self.comments = comments.strip(" \t")
+
+    def copy(self):
+        return HTCSensor(self.type, self.sensor, self.values, self.comments)
 
     @staticmethod
     def from_lines(lines):

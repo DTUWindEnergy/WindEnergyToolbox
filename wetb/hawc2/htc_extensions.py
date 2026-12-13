@@ -7,6 +7,143 @@ See documentation of HTCFile below
 
 '''
 import os
+from dataclasses import dataclass
+from itertools import product
+from math import pi
+from pathlib import Path
+from typing import Optional
+
+from wetb.hawc2 import mainbody
+
+
+@dataclass(frozen=True)
+class HAWC2Value:
+    """Edit one native command component, leaving other rotations in order.
+
+    The path identifies the section, command and occurrence (e.g. __2).
+    The command defines its coordinate frame; component is zero based.
+    Native value = offset + sign * requested angle in degrees (or speed
+    in rad/s for a rotor-speed binding). DLL constants can be bound too.
+    """
+
+    path: str
+    component: int = 0
+    sign: float = 1.
+    offset: float = 0.
+
+    def set(self, htc, value):
+        htc[self.path][self.component] = self.offset + self.sign * value
+
+    @classmethod
+    def orientation(cls, htc, body, command, component, sign=1., offset=0., field='mbdy2'):
+        orientation = htc.new_htc_structure.orientation
+        section = orientation.get_section(body, field)
+        key = next(k for k, v in orientation.contents.items() if v is section)
+        return cls(f'new_htc_structure.orientation.{key}.{command}', component, sign, offset)
+
+
+@dataclass(frozen=True)
+class HAWC2Pitch:
+    """Pitch edits: orientation and/or retained bearing/DLL command bindings.
+
+    If fixed_joint is given, replace only that named constraint with fix1,
+    preserving its endpoints and nodes. Otherwise retain the pitch mechanism
+    and its DLLs; values can prescribe its angle through native constants.
+    """
+
+    values: tuple
+    fixed_joint: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class HAWC2ModelLayout:
+    """Explicit bindings for a master's operation and controller topology.
+
+    Rotor velocity keeps the master's initial rotation axis; rotor_joint keeps
+    the original endpoints, nodes and bearing vector/frame. rotor_speed_sign
+    maps requested rpm to that bearing's positive rotation convention.
+    Only the explicitly listed DLLs and sections are removed.
+    """
+
+    rotor_joint: str
+    rotor_velocity: HAWC2Value
+    yaw: tuple = ()
+    tilt: tuple = ()
+    cone: tuple = ()
+    pitch: tuple = ()
+    rotor_speed_sign: float = 1.
+    remove_dlls: tuple = ()
+    remove_sections: tuple = ()
+
+    @classmethod
+    def iea_22mw(cls, htc):
+        """IEA-22MW joint/rotation conventions, following native body links.
+
+        Alignment and blade azimuth rotations stay intact. Other topologies
+        should supply their own bindings rather than use this model preset.
+        """
+        structure = htc.new_htc_structure
+        orientation = structure.orientation
+        blades = [line[2] for line in htc.aero if line.name_ == 'link']
+        blade_relations = [orientation.get_section(body, 'mbdy2') for body in blades]
+        hubs = [section.mbdy1[0] for section in blade_relations]
+        shaft = orientation.get_section(hubs[0], 'mbdy2').mbdy1[0]
+        connector = orientation.get_section(shaft, 'mbdy2').mbdy1[0]
+        yaw_body = orientation.get_section(connector, 'mbdy2').mbdy1[0]
+        joints = {joint.mbdy2[0]: joint.name[0] for joint in structure.constraint
+                  if joint.name_.startswith('bearing')}
+        return cls(
+            rotor_joint=joints[shaft],
+            rotor_velocity=HAWC2Value.orientation(htc, shaft, 'mbdy2_ini_rotvec_d1', 3),
+            yaw=(HAWC2Value.orientation(htc, yaw_body, 'mbdy2_eulerang', 2),),
+            tilt=(HAWC2Value.orientation(htc, connector, 'mbdy2_eulerang__2', 0),),
+            cone=tuple(HAWC2Value.orientation(htc, hub, 'mbdy2_eulerang__3', 0) for hub in hubs),
+            pitch=tuple(HAWC2Pitch((HAWC2Value.orientation(htc, blade, 'mbdy2_eulerang', 2, -1),),
+                                   joints[blade]) for blade in blades),
+            remove_dlls=('dtu_we_controller', 'generator_servo', 'mech_brake',
+                         'servo_with_limits', 'towerclearance_mblade'),
+            remove_sections=('hydro', 'aerodrag'))
+
+
+@dataclass
+class HAWC2TurbineModel:
+    """Prescribed-operation inputs; configure in memory, then save explicitly.
+
+    Angles use degrees, speed rpm, gravity m/s², time seconds, density kg/m³.
+    rigid=True requires a native HAWC2 core supporting solver 3 and rigid
+    main bodies, in both standalone and H2Lib; structural files are unchanged.
+    solvertype=None retains the master's solver for flexible operation.
+    aerodynamics=None preserves native settings, including 3d_correct_method.
+    Use an explicit '3d_correct_method': None to remove that command.
+    radial_output_policy is 'replace' or 'preserve': preserve retains existing
+    radial sections/sensors, creating defaults only when none exist. Retained
+    sections sample at time_stop and receive distinct indexed destinations.
+    """
+
+    model_path: Path
+    master_htc: Path
+    case_name: str
+    time_stop: float
+    time_step: float
+    wind_speed: float
+    density: float
+    omega_rpm: float
+    pitch_in_deg: float
+    tilt_in_deg: float
+    yaw_in_deg: float
+    cone_in_deg: float
+    gravity_in_m_s2: float
+    initial_condition: int
+    aerodynamic_sections_per_blade: int
+    rigid: bool = False
+    solvertype: Optional[int] = None
+    aerodynamics: Optional[dict] = None
+    output_sensors: tuple = ()
+    output_filename: Optional[Path] = None
+    radial_output_filename: Optional[Path] = None
+    logfile: Optional[Path] = None
+    output_format: str = 'gtsdf64'
+    radial_output_policy: str = 'replace'
 
 
 class HTCDefaults(object):
@@ -136,3 +273,146 @@ class HTCExtensions(object):
             return power_shear(parameter, z0, wsp)
         else:
             raise NotImplementedError
+
+    def configure_turbine(self, model, layout):
+        """Configure this HTC in memory for EL3D, VF or standalone operation.
+
+        layout is explicit because pitch topology and rotation conventions
+        cannot be inferred safely from arbitrary master files. Saving remains
+        a separate call; modelpath stays attached to copies stored elsewhere.
+        """
+        for name in layout.remove_sections:
+            if name in self:
+                self[name].delete()
+        if 'dll' in self:
+            for dll in list(self.dll):
+                if 'name' in dll and dll.name[0] in layout.remove_dlls:
+                    dll.delete()
+            if not self.dll.contents:
+                del self.dll
+        self.set_structure(model.rigid, model.gravity_in_m_s2, model.solvertype)
+        self.set_prescribed_operation(layout, model.omega_rpm, model.pitch_in_deg,
+                                      model.yaw_in_deg, model.tilt_in_deg, model.cone_in_deg)
+        self.set_aerodynamics(model.aerodynamic_sections_per_blade, model.aerodynamics)
+        for key, line in list(self.wind.contents.items()):
+            if line.name_ in ('mann', 'tower_shadow_potential_2', 'user_defined_shear',
+                              'wind_ramp_factor', 'wind_ramp_abs'):
+                self.wind[key].delete()
+        self.wind.tower_shadow_method = 0
+        self.wind.wsp, self.wind.density = model.wind_speed, model.density
+        self.wind.turb_format, self.wind.tint, self.wind.shear_format = 0, 0, [1, 0]
+        self.simulation.on_no_convergence = 'stop'
+        self.simulation.initial_condition = model.initial_condition
+        self.configure_outputs(model)
+        return self
+
+    def set_structure(self, rigid, gravity_in_m_s2, solvertype=None):
+        """Use native rigidity and physical gravity, including copy sources."""
+        if rigid:
+            self.simulation.solvertype = 3
+        elif solvertype is not None:
+            self.simulation.solvertype = solvertype
+        for body in self.new_htc_structure:
+            if body.name_ == 'main_body':
+                body.gravity = gravity_in_m_s2
+                if rigid:
+                    body.rigid = 1
+                else:
+                    del body.rigid
+
+    def set_prescribed_operation(self, layout, omega_rpm, pitch_in_deg, yaw_in_deg, tilt_in_deg, cone_in_deg):
+        """Prescribe speed and pitch without modifying unrelated constraints."""
+        omega = omega_rpm * pi / 30
+        layout.rotor_velocity.set(self, omega)
+        constraint = self.new_htc_structure.constraint
+        original = constraint.get_section(layout.rotor_joint)
+        endpoints = [original.mbdy1.values[:], original.mbdy2.values[:]]
+        vector = original.bearing_vector.values[:]
+        original.delete()
+        rotor = constraint.add_section('bearing3', allow_duplicate=True)
+        rotor.name = layout.rotor_joint
+        rotor.mbdy1, rotor.mbdy2 = endpoints
+        rotor.bearing_vector = vector
+        rotor.omegas = layout.rotor_speed_sign * omega
+        for bindings, angle in ((layout.yaw, yaw_in_deg), (layout.tilt, tilt_in_deg), (layout.cone, cone_in_deg)):
+            for binding in bindings:
+                binding.set(self, angle)
+        for pitch in layout.pitch:
+            for binding in pitch.values:
+                binding.set(self, pitch_in_deg)
+            if pitch.fixed_joint is not None:
+                joint = constraint.get_section(pitch.fixed_joint)
+                endpoints = [joint.mbdy1.values[:], joint.mbdy2.values[:]]
+                joint.delete()
+                fixed = constraint.add_section('fix1', allow_duplicate=True)
+                fixed.mbdy1, fixed.mbdy2 = endpoints
+
+    def set_aerodynamics(self, sections_per_blade, settings=None):
+        """Set native aerodynamic options; None preserves master settings."""
+        self.aero.aerosections = sections_per_blade
+        if settings is None:
+            return
+        for name, value in settings.items():
+            if name not in ('unsteady', 'near_wake'):
+                if value is None:
+                    if name in self.aero:
+                        self.aero[name].delete()
+                else:
+                    setattr(self.aero, name, value)
+        if 'unsteady' in settings or 'dynstall_method' in settings:
+            method = self.aero.dynstall_method[0]
+            blocks = {2: 'dynstall_mhh', 3: 'dynstall_ateflap'}
+            for name in blocks.values():
+                if name in self.aero and name != blocks.get(method):
+                    self.aero[name].delete()
+            if method in blocks and 'unsteady' in settings:
+                section = self.aero.add_section(blocks[method])
+                for name, value in settings['unsteady'].items():
+                    setattr(section, name, value)
+        if 'near_wake' in settings:
+            section = self.aero.add_section('nearwake_method')
+            for name, value in settings['near_wake'].items():
+                setattr(section, name, value)
+
+    def configure_outputs(self, model):
+        """Replace time series; preserve or replace radial sections explicitly."""
+        for section in list(self):
+            if section.name_ == 'output':
+                section.delete()
+        output = self.add_section('output')
+        output.buffer = 10000
+        output.add_sensor('general', 'time')
+        output.add_sensor('wind', 'free_wind_center_pos0', [1])
+        for sensor in ('omega', 'torque', 'power', 'thrust'):
+            output.add_sensor('aero', sensor)
+        if model.radial_output_policy == 'replace':
+            for section in list(self):
+                if section.name_ == 'output_at_time':
+                    section.delete()
+        radial = [section for section in self if section.name_ == 'output_at_time']
+        if not radial:
+            section = self.add_section(f'output_at_time aero {model.time_stop}')
+            radial = [section]
+            for sensor in ('ct_local', 'cq_local', 'alfa', 'vrel', 'cl', 'cd', 'cm', 'lift', 'drag', 'chord'):
+                section.add_sensor('', sensor, [1])
+            for sensor in ('velocity', 'induc', 'windspeed', 'position'):
+                for component in (1, 2):
+                    section.add_sensor('', sensor, [1, component, 4])
+            for frame in (1, 4):
+                for component in (1, 2):
+                    section.add_sensor('', 'secforce', [1, component, frame])
+        self.set_name(model.case_name)
+        self.set_time(0, model.time_stop, step=model.time_step)
+        output.data_format = model.output_format
+        if model.output_filename is not None:
+            output.filename = [str(model.output_filename)]
+        if model.logfile is not None:
+            self.simulation.logfile = [str(model.logfile)]
+        base = str(model.radial_output_filename or f'./res/{model.case_name}_radial')
+        for index, section in enumerate(radial, 1):
+            section.time = model.time_stop
+            section.filename = [base + (f'_{index}' if len(radial) > 1 else '')]
+        for sensor_type, sensor, values, comment in model.output_sensors:
+            positions = [value.positions(self) if isinstance(value, mainbody.HAWC2BladeSpan) else [value] for value in values]
+            for sensor_values in product(*positions):
+                output.add_sensor(sensor_type, sensor, list(sensor_values), comment=comment)

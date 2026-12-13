@@ -102,6 +102,17 @@ class HTCFile(HTCContents, HTCDefaults, HTCExtensions):
 
         self.load()
 
+    @classmethod
+    def from_master(cls, model, layout):
+        """Load a master with explicit modelpath, configure it, and do not save.
+
+        layout may be a HAWC2ModelLayout or a model-specific factory taking
+        the loaded HTC, e.g. HAWC2ModelLayout.iea_22mw.
+        """
+        modelpath = os.path.abspath(model.model_path)
+        htc = cls(os.path.join(modelpath, model.master_htc), modelpath=modelpath)
+        return htc.configure_turbine(model, layout(htc) if callable(layout) else layout)
+
     def auto_detect_modelpath(self):
         if self.filename is None:
             return "../"
@@ -229,10 +240,12 @@ class HTCFile(HTCContents, HTCDefaults, HTCExtensions):
 
         """
         new_htc = HTCFile()
+        new_htc.contents.clear()
         for key in self.keys():
             new_htc[key] = self[key].copy()
+            new_htc[key].parent = new_htc
         new_htc.modelpath = self.modelpath
-        new_htc.filename = self.filename[:-4] + "_copy.htc"
+        new_htc.filename = os.fspath(self.filename)[:-4] + "_copy.htc" if self.filename is not None else None
         return new_htc
 
     def set_name(self, name, subfolder=''):

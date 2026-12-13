@@ -5,30 +5,58 @@ Created on 01/08/2016
 '''
 from wetb.hawc2.pc_file import PCFile
 from wetb.hawc2.ae_file import AEFile
-from wetb.hawc2.htc_file import HTCFile
+from dataclasses import dataclass
+from typing import Optional
+
+from wetb.hawc2 import htc_file
 import os
 import numpy as np
 from wetb.hawc2.st_file import StFile
 
 
+@dataclass(frozen=True)
+class HAWC2BladeSpan:
+    """Sensor arc length on a named body; None expands to every c2_def station."""
+
+    body: str = 'blade1'
+    fraction: Optional[float] = None
+
+    def positions(self, htc):
+        stations = MainBody(htc, self.body).span_positions
+        return stations if self.fraction is None else [self.fraction * stations[-1]]
+
+
 class MainBody():
     def __init__(self, htcfile, body_name):
-        if isinstance(htcfile, str):
-            htcfile = HTCFile(htcfile)
+        if isinstance(htcfile, (str, os.PathLike)):
+            htcfile = htc_file.HTCFile(htcfile)
         self.htcfile = htcfile
-        s = htcfile.new_htc_structure
-        main_bodies = {s[k].name[0]:s[k] for k in s.keys() if s[k].name_ == "main_body"}
-        self.main_body = main_bodies[body_name]
-        self.main_body = s.get_subsection_by_name(body_name)
-        self.stFile = StFile(os.path.join(htcfile.modelpath, self.main_body.timoschenko_input.filename[0]))
-        #self.c2def = np.array([v.values[1:5] for v in self.main_body.c2_def if v.name_ == "sec"])
-        self.concentrated_mass = [cm.values for cm in self.main_body if cm.name_.startswith('concentrated_mass')]
-        
+        self.main_body = htcfile.new_htc_structure.get_section(body_name)
+        self.source_body = self.main_body
+        while 'copy_main_body' in self.source_body:
+            self.source_body = htcfile.new_htc_structure.get_section(self.source_body.copy_main_body[0])
+        self.concentrated_mass = [cm.values for cm in self.source_body if cm.name_.startswith('concentrated_mass')]
+
+    @property
+    def stFile(self):
+        if not hasattr(self, '_stFile'):
+            self._stFile = StFile(os.path.join(self.htcfile.modelpath, self.source_body.timoschenko_input.filename[0]))
+        return self._stFile
+
+    @stFile.setter
+    def stFile(self, value):
+        self._stFile = value
+
     @property
     def c2def(self):
-        if not hasattr(self, "_c2def"):
-            self._c2def = np.array([v.values[1:5] for v in self.main_body.c2_def if v.name_ == "sec"])
+        if not hasattr(self, '_c2def'):
+            self._c2def = np.array([v.values[1:5] for v in self.source_body.c2_def if v.name_ == 'sec'])
         return self._c2def
+
+    @property
+    def span_positions(self):
+        """Arc length at each c2_def station, including for copied bodies."""
+        return np.r_[0., np.cumsum(np.linalg.norm(np.diff(self.c2def[:, :3], axis=0), axis=1))]
 
     def plot_xz_geometry(self, plt=None):
         if plt is None:
